@@ -4,6 +4,7 @@ and reconciles with actual exchange state.
 """
 import logging
 from typing import Optional, Dict, Any, List
+from app.config import config
 from app.delta_client import DeltaClient
 
 log = logging.getLogger("execution")
@@ -16,8 +17,10 @@ class ExecutionEngine:
     def reconcile_position(self, product_id: int) -> Optional[Dict[str, Any]]:
         """
         Queries Delta Exchange for open positions on product_id.
-        Exchange is the source of truth.
+        Returns None in Phase 1 Signal-Only Mode (EXECUTION_ENABLED=false) to stay read-only.
         """
+        if not config.execution_enabled:
+            return None
         try:
             positions = self.client.get_positions(product_id=product_id)
             for pos in positions:
@@ -40,7 +43,14 @@ class ExecutionEngine:
     def execute_bracket_order(self, product_id: int, side: str, contracts: int, stop_loss_price: float, take_profit_price: float) -> Dict[str, Any]:
         """
         Places market entry order along with bracket stop-loss and take-profit orders on Delta.
+        Hard-blocked whenever EXECUTION_ENABLED=false (Phase 1 Signal-Only Mode).
         """
+        if not config.execution_enabled:
+            log.warning("Blocked execute_bracket_order: EXECUTION_ENABLED=false (Phase 1 Signal-Only Mode)")
+            return {
+                "success": False,
+                "error": "Order execution is disabled in Phase 1 signal-only mode (EXECUTION_ENABLED=false)."
+            }
         try:
             log.info("Executing %s order for %d contracts on product_id=%d (SL=%.2f, TP=%.2f)...",
                      side.upper(), contracts, product_id, stop_loss_price, take_profit_price)

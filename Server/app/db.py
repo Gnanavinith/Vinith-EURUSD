@@ -84,3 +84,26 @@ async def get_recent_trades_from_db(limit: int = 100) -> List[Dict[str, Any]]:
         except Exception as e:
             log.error("Failed to fetch trades from MongoDB: %s", e)
     return []
+
+
+async def save_signal_to_db(signal_doc: Dict[str, Any]):
+    if db_manager.db is not None:
+        try:
+            doc = dict(signal_doc)
+            await db_manager.db.signals.update_one(
+                {"id": doc["id"]},
+                {"$set": doc},
+                upsert=True,
+            )
+        except Exception as e:
+            log.error("Failed to save signal to MongoDB: %s", e)
+
+
+async def get_signals_from_db(limit: int = 200) -> List[Dict[str, Any]]:
+    if db_manager.db is not None:
+        try:
+            cursor = db_manager.db.signals.find({}, {"_id": 0}).sort("created_ts", -1).limit(limit)
+            return await cursor.to_list(length=limit)
+        except Exception as e:
+            log.error("Failed to fetch signals from MongoDB: %s", e)
+    return []

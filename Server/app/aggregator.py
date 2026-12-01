@@ -37,8 +37,9 @@ class Aggregator:
 
         final_score = weighted_score / total_weight
 
-        # Hard rule: ignore trades against 1h trend unless regime is RANGE
-        if regime != MarketRegime.RANGE and df_1h is not None and len(df_1h) >= 50:
+        # Hard rule for non-SMC legacy strategies: ignore trades against 1h EMA 50/200 unless RANGE
+        has_smc = any(getattr(s, "name", "") == "SMC" for s in self.strategies)
+        if not has_smc and regime != MarketRegime.RANGE and df_1h is not None and len(df_1h) >= 50:
             h_fast = ema(df_1h["close"], 50)
             h_slow = ema(df_1h["close"], 200) if len(df_1h) >= 200 else ema(df_1h["close"], 50)
             htf_bullish = h_fast.iloc[-1] >= h_slow.iloc[-1]

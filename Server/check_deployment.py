@@ -9,8 +9,7 @@ from app.regime import detect_regime
 from app.risk import RiskManager
 from app.execution import ExecutionEngine
 from app.ai_analyst import GeminiMarketAnalyst
-from app.strategies.trend_ema import TrendEmaStrategy
-from app.strategies.range_rsi_bb import RangeRsiBbStrategy
+from app.strategies.smc import SmcStrategy
 from app.indicators import atr
 import pandas as pd
 
@@ -65,7 +64,7 @@ def run_checks():
         for col in ["open", "high", "low", "close", "volume"]:
             df_1h[col] = df_1h[col].astype(float)
         
-        strategies = [TrendEmaStrategy(), RangeRsiBbStrategy()]
+        strategies = [SmcStrategy(config.strategy, config.risk)]
         aggregator = Aggregator(strategies)
         action, score, regime = aggregator.decide(df_15m, df_1h)
         print(f"   ✅ Aggregator Signal Evaluated:")

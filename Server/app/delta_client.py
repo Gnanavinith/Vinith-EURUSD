@@ -56,6 +56,7 @@ class DeltaClient:
         # cool-down window so the same error cannot spam the log several
         # times a second.
         self.on_auth_failure = None                      # type: Optional[Callable[[str], None]]
+        self.on_auth_recovery = None                     # type: Optional[Callable[[], None]]
         self._auth_failed = False
         self._auth_fail_time = 0.0
         self._auth_client_ip: Optional[str] = None
@@ -181,6 +182,17 @@ class DeltaClient:
                     if "signature" in err_msg.lower() or "expired" in err_msg.lower():
                         log.error("Signature / Timestamp expired error. Check system clock sync: %s", err_msg)
                     raise DeltaAPIError(f"Delta API error [{response.status_code}]: {err_msg}", status_code=response.status_code, response_body=response.text)
+
+                if auth and self._auth_failed:
+                    self._auth_failed = False
+                    self._auth_fail_time = 0.0
+                    self._auth_client_ip = None
+                    log.info("Delta API auth recovered.")
+                    if self.on_auth_recovery:
+                        try:
+                            self.on_auth_recovery()
+                        except Exception as cb_exc:
+                            log.error("Auth recovery callback raised: %s", cb_exc)
 
                 if response.content:
                     res_json = response.json()
@@ -340,7 +352,9 @@ class DeltaClient:
         return res.get("result", [])
 
     def set_leverage(self, product_id: int, leverage: int) -> Dict[str, Any]:
-        """Set leverage for product."""
+        """Set leverage for product (hard-blocked when EXECUTION_ENABLED=false)."""
+        if not config.execution_enabled:
+            raise DeltaAPIError("Order/trading actions disabled: EXECUTION_ENABLED=false (Phase 1 Signal-Only Mode)")
         payload = {
             "product_id": product_id,
             "leverage": leverage
@@ -348,7 +362,9 @@ class DeltaClient:
         return self._request("POST", "/v2/orders/leverage", data=payload, auth=True)
 
     def place_order(self, product_id: int, size: int, side: str, order_type: str = "market", limit_price: Optional[float] = None, stop_order_price: Optional[float] = None) -> Dict[str, Any]:
-        """Place an order on Delta Exchange."""
+        """Place an order on Delta Exchange (hard-blocked when EXECUTION_ENABLED=false)."""
+        if not config.execution_enabled:
+            raise DeltaAPIError("Order placement blocked: EXECUTION_ENABLED=false (Phase 1 Signal-Only Mode)")
         payload: Dict[str, Any] = {
             "product_id": product_id,
             "size": int(size),
@@ -363,7 +379,9 @@ class DeltaClient:
         return self._request("POST", "/v2/orders", data=payload, auth=True)
 
     def cancel_order(self, product_id: int, order_id: int) -> Dict[str, Any]:
-        """Cancel an open order."""
+        """Cancel an open order (hard-blocked when EXECUTION_ENABLED=false)."""
+        if not config.execution_enabled:
+            raise DeltaAPIError("Order cancellation blocked: EXECUTION_ENABLED=false (Phase 1 Signal-Only Mode)")
         payload = {
             "product_id": product_id,
             "order_id": order_id

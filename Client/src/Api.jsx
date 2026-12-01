@@ -1,5 +1,5 @@
 /**
- * Complete Trade Auto - API Client & Service Layer
+ * Complete Trade Auto - Phase 1 Signal-Only API Client
  */
 
 const BASE =
@@ -11,7 +11,7 @@ const BASE =
 export const API = BASE.replace(/\/$/, '')
 
 /**
- * Returns the WebSocket URL for live updates.
+ * Returns the WebSocket URL for live signal updates.
  */
 export function wsURL() {
   const u = new URL(API)
@@ -56,24 +56,20 @@ export async function postJSON(path, body = null) {
 }
 
 /* -------------------------------------------------------------------------
-   Endpoint Services
+   Phase 1 Signal-Only Endpoint Services (No Trade Execution)
    ------------------------------------------------------------------------- */
 
-// Status & Market Data
 export const getStatus = () => fetchJSON('/status')
 export const getConfig = () => fetchJSON('/config')
 export const getSymbols = () => fetchJSON('/symbols')
-export const getTrades = () => fetchJSON('/trades')
+export const getSignals = (limit = 100) => fetchJSON(`/signals?limit=${limit}`)
+export const getSignalStats = () => fetchJSON('/signals/stats')
+export const scanSignals = () => postJSON('/signals/scan')
+export const testTelegram = (msg) =>
+  postJSON(`/test-telegram${msg ? `?message=${encodeURIComponent(msg)}` : ''}`)
 
-// Backtesting
+// Backtesting (Historical SMC Validation)
 export const runBacktest = () => fetchJSON('/backtest')
-
-// Engine Controls
-export const startEngine = () => postJSON('/start')
-export const stopEngine = () => postJSON('/stop')
-export const stopAll = () => postJSON('/stop-all')
-export const testEntry = () => postJSON('/test-entry')
-export const testInstagram = (msg) => postJSON(`/test-instagram${msg ? `?message=${encodeURIComponent(msg)}` : ''}`)
 
 // AI Market Analyst (Google Gemini)
 export const getAIAnalysis = () => fetchJSON('/ai-analysis')
@@ -88,13 +84,11 @@ const api = {
   getStatus,
   getConfig,
   getSymbols,
-  getTrades,
+  getSignals,
+  getSignalStats,
+  scanSignals,
+  testTelegram,
   runBacktest,
-  startEngine,
-  stopEngine,
-  stopAll,
-  testEntry,
-  testInstagram,
   getAIAnalysis,
   generateAIAnalysis,
 }

@@ -10,8 +10,7 @@ from typing import Optional, Dict, Any
 from app.config import AppConfig
 from app.delta_client import DeltaClient
 from app.regime import detect_regime, MarketRegime
-from app.strategies.trend_ema import TrendEmaStrategy
-from app.strategies.range_rsi_bb import RangeRsiBbStrategy
+from app.strategies.smc import SmcStrategy
 from app.aggregator import Aggregator
 from app.risk import RiskManager
 from app.liquidity import LiquidityCalculator
@@ -28,7 +27,8 @@ class SingleBotEngine:
         self.risk_manager = RiskManager(cfg.risk, initial_equity=10000.0)
         self.liquidity_calc = LiquidityCalculator(max_slippage_pct=cfg.risk.max_slippage_pct)
         self.execution = ExecutionEngine(client)
-        self.aggregator = Aggregator([TrendEmaStrategy(), RangeRsiBbStrategy()], weights=[1.0, 1.0])
+        self.smc_strategy = SmcStrategy(cfg.strategy, cfg.risk)
+        self.aggregator = Aggregator([self.smc_strategy], weights=[1.0])
 
         self.btc_product_id: Optional[int] = None
         self.btc_symbol: str = "BTCUSD"
@@ -43,13 +43,14 @@ class SingleBotEngine:
         try:
             bals = self.client.get_wallet_balances()
             for b in bals:
-                if b.get("asset") in ("USDT", "USD", "USDC"):
+                asset_sym = (b.get("asset") or b.get("asset_symbol") or "").upper()
+                if asset_sym in ("USDT", "USD", "USDC"):
                     bal = float(b.get("balance", b.get("free", 10000.0)))
                     if bal > 0:
                         self.risk_manager.equity = bal
                         self.risk_manager.starting_equity = bal
                         self.risk_manager.peak_equity = bal
-                        log.info("Synced starting equity from wallet balance: $%.2f", bal)
+                        log.info("Synced starting equity from wallet balance (%s): $%.2f", asset_sym, bal)
                         break
         except Exception as e:
             log.warning("Could not fetch wallet balance for equity sync (using default $10,000): %s", e)
@@ -189,30 +190,57 @@ class SingleBotEngine:
 
             if action == "flat":
                 final_decision = "FLAT"
-                if score == 0.0 and regime in (MarketRegime.CHAOS, MarketRegime.UNKNOWN):
+                smc_sig = self.smc_strategy.last_signal
+                if regime in (MarketRegime.CHAOS, MarketRegime.UNKNOWN):
                     flat_reason = f"Regime is {regime.value} (Blocked)"
+                elif smc_sig and smc_sig.reason:
+                    flat_reason = smc_sig.reason
                 elif abs(score) < 0.6:
                     flat_reason = f"Aggregator score {score:.2f} did not meet threshold (+/- 0.6)"
                 else:
                     flat_reason = "Aggregator or HTF trend filter vetoed trade"
 
                 result["action"] = "stay_flat"
+                result["flat_reason"] = flat_reason
+                result["smc"] = smc_sig.to_dict() if smc_sig else None
                 result["diagnostic"] = self._build_diagnostic(
                     timestamp, last_closed_15m_time, candles_15m_count, candles_1h_count,
                     adx_val, atr_pct_val, bb_bw_pct_val, trend_1h_dir, ema50_val, ema200_val,
-                    votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason
+                    votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason,
+                    smc_signal=smc_sig.to_dict() if smc_sig else None,
                 )
                 return result
 
-            # 5. Risk Sizing & Stop Loss / Take Profit Calculation
+            # 5. Fixed-Percent Risk Sizing & Sweep/OB Stop Loss + Liquidity Pool Take Profit
             is_buy = (action == "long")
-            contracts, sl, tp = self.risk_manager.calculate_position_size(price, atr_val, self.risk_manager.equity)
+            smc_sig = self.smc_strategy.last_signal
+            if smc_sig and smc_sig.action == action and smc_sig.stop_loss and smc_sig.take_profit:
+                contracts, sl, tp = self.risk_manager.calculate_smc_position_size(
+                    entry_price=price,
+                    stop_loss_price=smc_sig.stop_loss,
+                    take_profit_price=smc_sig.take_profit,
+                    equity=self.risk_manager.equity,
+                    side=action,
+                )
+            else:
+                contracts, sl, tp = self.risk_manager.calculate_position_size(price, atr_val, self.risk_manager.equity)
+                if action == "short" and contracts > 0:
+                    sl_dist = price - sl
+                    tp_dist = tp - price
+                    sl = price + sl_dist
+                    tp = price - tp_dist
 
-            if action == "short":
-                sl_dist = sl - price
-                tp_dist = price - tp
-                sl = price + sl_dist
-                tp = price - tp_dist
+            if contracts <= 0:
+                flat_reason = "Risk sizing rejected trade (RR below minimum 1:2 or invalid SL)"
+                result["action"] = "stay_flat"
+                result["flat_reason"] = flat_reason
+                result["diagnostic"] = self._build_diagnostic(
+                    timestamp, last_closed_15m_time, candles_15m_count, candles_1h_count,
+                    adx_val, atr_pct_val, bb_bw_pct_val, trend_1h_dir, ema50_val, ema200_val,
+                    votes, final_score, regime_str, gates_results, first_blocking_gate, "FLAT", flat_reason,
+                    smc_signal=smc_sig.to_dict() if smc_sig else None,
+                )
+                return result
 
             # 6. Liquidity Check (Orderbook Slippage)
             liq_analysis = self.liquidity_calc.analyze_orderbook(orderbook, contracts, is_buy)
@@ -252,10 +280,12 @@ class SingleBotEngine:
                 result["action"] = "live_trade_executed"
                 result["execution"] = exec_res
 
+            result["smc"] = smc_sig.to_dict() if smc_sig else None
             result["diagnostic"] = self._build_diagnostic(
                 timestamp, last_closed_15m_time, candles_15m_count, candles_1h_count,
                 adx_val, atr_pct_val, bb_bw_pct_val, trend_1h_dir, ema50_val, ema200_val,
-                votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason
+                votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason,
+                smc_signal=smc_sig.to_dict() if smc_sig else None,
             )
 
         except Exception as e:
@@ -271,7 +301,8 @@ class SingleBotEngine:
 
     def _build_diagnostic(self, timestamp, last_closed_15m_time, candles_15m_count, candles_1h_count,
                           adx_val, atr_pct_val, bb_bw_pct_val, trend_1h_dir, ema50_val, ema200_val,
-                          votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason) -> Dict[str, Any]:
+                          votes, final_score, regime_str, gates_results, first_blocking_gate, final_decision, flat_reason,
+                          smc_signal: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         return {
             "timestamp": timestamp,
             "last_closed_15m_candle_time": last_closed_15m_time,
@@ -291,6 +322,7 @@ class SingleBotEngine:
                 "ema200": round(ema200_val, 2)
             },
             "strategy_votes": votes,
+            "smc": smc_signal,
             "aggregation": {
                 "final_score": round(final_score, 4),
                 "long_threshold": 0.6,

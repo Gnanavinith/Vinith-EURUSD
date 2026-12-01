@@ -8,21 +8,18 @@ import {
   getStatus,
   getConfig,
   getSymbols,
-  getTrades,
+  getSignals,
+  scanSignals as apiScanSignals,
+  testTelegram as apiTestTelegram,
   runBacktest as apiRunBacktest,
-  startEngine as apiStartEngine,
-  stopEngine as apiStopEngine,
-  stopAll as apiStopAll,
-  testEntry as apiTestEntry,
 } from './Api.jsx'
 import ChartCard from './components/ChartCard.jsx'
 import Select from './components/Select.jsx'
 import FilterBar from './components/FilterBar.jsx'
 import TradingViewChart from './components/TradingViewChart.jsx'
 import AIAnalystCard from './components/AIAnalystCard.jsx'
-import { money, downloadCSV, tapePnl } from './utils/formatters.js'
+import { money, downloadCSV } from './utils/formatters.js'
 
-/* ---------- chart constants ---------- */
 const GREEN = '#1A9E63'
 const RED = '#DC2626'
 const INK = '#1a1a1a'
@@ -30,15 +27,35 @@ const GRID = '#e6e3dc'
 const AXIS = { fontSize: 10, fontFamily: 'monospace', fill: '#8a8578' }
 const TIP = { fontFamily: 'monospace', fontSize: 11, border: '1px solid #e6e3dc', borderRadius: 0 }
 
-/* ---------- app ---------- */
+function statusBadgeClass(st) {
+  switch (st) {
+    case 'ACTIVE':
+      return 'bg-emerald-100 text-emerald-800 border-emerald-300'
+    case 'PENDING_ENTRY':
+      return 'bg-amber-100 text-amber-800 border-amber-300'
+    case 'TP1_HIT':
+    case 'TP2_HIT':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-300'
+    case 'SL_HIT':
+      return 'bg-red-100 text-red-700 border-red-300'
+    case 'EXPIRED':
+    case 'INVALIDATED':
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-300'
+  }
+}
+
 export default function App() {
   const [status, setStatus] = useState(null)
   const [cfg, setCfg] = useState(null)
   const [symbols, setSymbols] = useState([])
-  const [trades, setTrades] = useState([])
+  const [signals, setSignals] = useState([])
   const [backtest, setBacktest] = useState(null)
   const [wsOk, setWsOk] = useState(false)
   const [err, setErr] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const [scanning, setScanning] = useState(false)
+  const [testingTg, setTestingTg] = useState(false)
   const [loadingBt, setLoadingBt] = useState(false)
   const [priceHistory, setPriceHistory] = useState([])
 
@@ -48,32 +65,35 @@ export default function App() {
   const [btReason, setBtReason] = useState('all')
   const [btSort, setBtSort] = useState('order')
 
-  // execution tape filters
-  const [tStatus, setTStatus] = useState('all')
-  const [tSide, setTSide] = useState('all')
-  const [tResult, setTResult] = useState('all')
-  const [tSearch, setTSearch] = useState('')
-  const [tSort, setTSort] = useState('order')
+  // signal history filters
+  const [sigStatus, setSigStatus] = useState('all')
+  const [sigDir, setSigDir] = useState('all')
+  const [sigSearch, setSigSearch] = useState('')
+  const [sigSort, setSigSort] = useState('latest')
 
   const fetchAll = useCallback(async () => {
     try {
-      const [st, c, s, t] = await Promise.all([
+      const [st, c, s, sigs] = await Promise.all([
         getStatus().catch(() => null),
         getConfig().catch(() => null),
         getSymbols().catch(() => null),
-        getTrades().catch(() => null),
+        getSignals(100).catch(() => null),
       ])
       if (st) setStatus(st)
       if (c) setCfg(c)
       if (Array.isArray(s)) setSymbols(s)
-      if (Array.isArray(t)) setTrades(t)
+      if (Array.isArray(sigs)) setSignals(sigs)
       setErr(null)
     } catch (e) { setErr(String(e)) }
   }, [])
 
-  useEffect(() => { fetchAll(); const id = setInterval(fetchAll, 5000); return () => clearInterval(id) }, [fetchAll])
+  useEffect(() => {
+    fetchAll()
+    const id = setInterval(fetchAll, 10000)
+    return () => clearInterval(id)
+  }, [fetchAll])
 
-  // Websocket connection
+  // WebSocket live updates
   useEffect(() => {
     let ws
     let retry
@@ -86,8 +106,8 @@ export default function App() {
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data)
-            if (msg.type === 'init' && msg.status) setStatus((prev) => ({ ...prev, ...msg.status }))
-            else if (msg.type === 'engine_update' && msg.result) fetchAll()
+            if (msg.type === 'init' && msg.status) setStatus(msg.status)
+            else if (msg.type === 'signal_update') fetchAll()
           } catch {}
         }
       } catch { retry = setTimeout(connect, 3000) }
@@ -96,55 +116,63 @@ export default function App() {
     return () => { try { ws && ws.close() } catch {}; clearTimeout(retry) }
   }, [fetchAll])
 
+  const scanNow = async () => {
+    setScanning(true)
+    setNotice(null)
+    try {
+      const res = await apiScanSignals()
+      await fetchAll()
+      setNotice({ ok: true, text: `Scan complete: ${res.action}${res.reason ? ` — ${res.reason}` : ''}` })
+    } catch (e) {
+      setNotice({ ok: false, text: String(e) })
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  const sendTestTelegram = async () => {
+    setTestingTg(true)
+    setNotice(null)
+    try {
+      const res = await apiTestTelegram()
+      setNotice({ ok: Boolean(res.success), text: res.success ? 'Telegram test alert delivered.' : `Telegram: ${res.detail}` })
+    } catch (e) {
+      setNotice({ ok: false, text: String(e) })
+    } finally {
+      setTestingTg(false)
+    }
+  }
+
   const runBacktest = async () => {
     setLoadingBt(true)
     try {
       const res = await apiRunBacktest()
-      if (res && res.error) alert('Backtest error: ' + res.error)
-      else if (res) setBacktest(res)
-      else alert('Failed to receive backtest results.')
-    } catch (e) { alert(String(e)) } finally { setLoadingBt(false) }
+      setBacktest(res)
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setLoadingBt(false)
+    }
   }
 
-  const startEngine = async () => {
-    try { await apiStartEngine(); fetchAll() } catch (e) { alert(String(e)) }
-  }
-  const stopEngine = async () => {
-    try { await apiStopEngine(); fetchAll() } catch (e) { alert(String(e)) }
-  }
-  const stopAll = async () => {
-    try {
-      await apiStopAll()
-      fetchAll()
-      alert('Kill switch activated. Engine halted.')
-    } catch (e) { alert(String(e)) }
-  }
-  const testEntry = async () => {
-    try {
-      const data = await apiTestEntry()
-      if (data && data.success) { alert('Test Entry Executed Successfully!'); fetchAll() }
-      else alert('Test Entry Failed: ' + (data?.error || 'Unknown error'))
-    } catch (e) { alert(String(e)) }
-  }
+  const btcPrice = symbols[0]?.price || status?.price || 65000
+  const activeSignal = status?.active_signal || null
+  const latestSignal = activeSignal || status?.latest_signal || signals[0] || null
+  const stats = status?.stats || {}
 
-  const btcPrice = symbols.find((s) => s.symbol === 'BTCUSD')?.price ?? 65000
-
-  // keep a rolling price history for the live chart (session only)
   useEffect(() => {
-    const live = symbols.find((s) => s.symbol === 'BTCUSD')?.price
-    if (live === undefined || live === null) return
-    setPriceHistory((prev) => {
-      const next = [...prev, { t: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }), price: Number(live) }]
-      return next.slice(-180)
-    })
-  }, [symbols])
+    const p = symbols[0]?.price || status?.price
+    if (!p) return
+    const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    setPriceHistory((prev) => [...prev.slice(-119), { t, price: Number(p) }])
+  }, [symbols, status?.price])
 
   /* ---------- backtest derived data ---------- */
   const btTrades = backtest?.trades ?? []
 
   const btCurve = useMemo(() => {
-    if (!btTrades.length) return []
-    const start = Number(backtest.final_equity) - Number(backtest.net_pnl)
+    if (!backtest) return []
+    const start = Number(backtest.initial_equity ?? 10000)
     let eq = start
     let peak = start
     const out = [{ n: 0, equity: +start.toFixed(2), dd: 0 }]
@@ -177,34 +205,39 @@ export default function App() {
 
   const clearBtFilters = () => { setBtSide('all'); setBtResult('all'); setBtReason('all'); setBtSort('order') }
 
-  /* ---------- execution tape derived data ---------- */
-  const tStatuses = useMemo(
-    () => [...new Set(trades.map((t) => t.status || t.event || 'OPEN'))],
-    [trades]
+  /* ---------- signal history derived data ---------- */
+  const sigStatuses = useMemo(
+    () => [...new Set(signals.map((s) => s.status).filter(Boolean))],
+    [signals]
   )
 
-  const tapeRows = useMemo(() => {
-    let rows = trades.map((t, i) => ({ ...t, _i: i, _pnl: tapePnl(t), _status: t.status || t.event || 'OPEN' }))
-    if (tStatus !== 'all') rows = rows.filter((t) => t._status === tStatus)
-    if (tSide !== 'all') rows = rows.filter((t) => String(t.side).toLowerCase() === tSide)
-    if (tResult === 'profit') rows = rows.filter((t) => (t._pnl ?? 0) > 0)
-    if (tResult === 'loss') rows = rows.filter((t) => (t._pnl ?? 0) < 0)
-    if (tSearch.trim()) {
-      const q = tSearch.trim().toLowerCase()
-      rows = rows.filter((t) => String(t.symbol ?? '').toLowerCase().includes(q))
+  const signalRows = useMemo(() => {
+    let rows = signals.map((s, i) => ({ ...s, _i: i }))
+    if (sigStatus !== 'all') rows = rows.filter((s) => s.status === sigStatus)
+    if (sigDir !== 'all') rows = rows.filter((s) => String(s.direction).toUpperCase() === sigDir)
+    if (sigSearch.trim()) {
+      const q = sigSearch.trim().toLowerCase()
+      rows = rows.filter((s) =>
+        String(s.reason ?? '').toLowerCase().includes(q) ||
+        String(s.setup_type ?? '').toLowerCase().includes(q)
+      )
     }
-    if (tSort === 'best') rows.sort((a, b) => (b._pnl ?? -Infinity) - (a._pnl ?? -Infinity))
-    if (tSort === 'worst') rows.sort((a, b) => (a._pnl ?? Infinity) - (b._pnl ?? Infinity))
-    if (tSort === 'reverse') rows.sort((a, b) => b._i - a._i)
+    if (sigSort === 'oldest') rows.sort((a, b) => (a.created_ts || 0) - (b.created_ts || 0))
+    else if (sigSort === 'best_r') rows.sort((a, b) => (b.realized_r ?? -999) - (a.realized_r ?? -999))
+    else rows.sort((a, b) => (b.created_ts || 0) - (a.created_ts || 0))
     return rows
-  }, [trades, tStatus, tSide, tResult, tSearch, tSort])
+  }, [signals, sigStatus, sigDir, sigSearch, sigSort])
 
-  const tapeBars = useMemo(
-    () => tapeRows.filter((t) => t._pnl !== null).map((t, i) => ({ n: i + 1, pnl: +t._pnl.toFixed(2) })),
-    [tapeRows]
+  const signalRBars = useMemo(
+    () => signalRows
+      .filter((s) => s.realized_r !== null && s.realized_r !== undefined && ['TP1_HIT', 'TP2_HIT', 'SL_HIT'].includes(s.status))
+      .slice()
+      .reverse()
+      .map((s, i) => ({ n: i + 1, r: Number(s.realized_r) })),
+    [signalRows]
   )
 
-  const clearTapeFilters = () => { setTStatus('all'); setTSide('all'); setTResult('all'); setTSearch(''); setTSort('order') }
+  const clearSigFilters = () => { setSigStatus('all'); setSigDir('all'); setSigSearch(''); setSigSort('latest') }
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] font-sans">
@@ -215,8 +248,11 @@ export default function App() {
             <div className="flex items-center gap-2.5 sm:gap-3">
               <div className="w-7 h-7 bg-[var(--ink)] text-white grid place-items-center font-mono text-[13px] font-medium shrink-0">₿</div>
               <div>
-                <div className="font-display text-[15px] sm:text-[17px] font-medium leading-none tracking-tight">Complete Trade Auto</div>
-                <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.12em] text-[var(--muted)] uppercase mt-0.5">BTC Perpetual · Delta Exchange India</div>
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-[15px] sm:text-[17px] font-medium leading-none tracking-tight">Complete Trade Auto</span>
+                  <span className="font-mono text-[9px] uppercase tracking-wider px-1.5 py-0.5 bg-amber-100 text-amber-900 border border-amber-300">Phase 1 · Signal Only</span>
+                </div>
+                <div className="font-mono text-[9px] sm:text-[10px] tracking-[0.12em] text-[var(--muted)] uppercase mt-0.5">BTCUSD SMC Engine · Telegram Alerts · Execution Disabled</div>
               </div>
             </div>
             <div className="flex sm:hidden items-center gap-1.5 font-mono text-[10px]">
@@ -230,54 +266,187 @@ export default function App() {
               <span className={`w-2 h-2 rounded-full animate-pulse border ${wsOk ? 'bg-[#1A9E63]' : 'bg-amber-500'}`} />
               <span>{wsOk ? 'Connected' : 'Waking Server…'}</span>
             </div>
-            {status?.is_running ? (
-              <button onClick={stopEngine} className="flex-1 sm:flex-none text-center bg-amber-600 text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-2.5 sm:px-4 py-2 hover:bg-amber-700 active:scale-95 transition-all whitespace-nowrap cursor-pointer">STOP ENGINE</button>
-            ) : (
-              <button onClick={startEngine} className="flex-1 sm:flex-none text-center bg-emerald-600 text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-2.5 sm:px-4 py-2 hover:bg-emerald-700 active:scale-95 transition-all whitespace-nowrap cursor-pointer">START ENGINE</button>
-            )}
-            <button onClick={testEntry} className="flex-1 sm:flex-none text-center bg-blue-600 text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-2.5 sm:px-4 py-2 hover:bg-blue-700 active:scale-95 transition-all whitespace-nowrap cursor-pointer">TEST ENTRY</button>
-            <button onClick={stopAll} className="flex-1 sm:flex-none text-center bg-red-600 text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-2.5 sm:px-4 py-2 hover:bg-red-700 active:scale-95 transition-all whitespace-nowrap cursor-pointer">STOP ALL</button>
+            <button onClick={scanNow} disabled={scanning} className="flex-1 sm:flex-none text-center bg-[var(--ink)] text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-3 sm:px-4 py-2 hover:bg-black disabled:opacity-50 active:scale-95 transition-all whitespace-nowrap cursor-pointer">
+              {scanning ? 'Scanning…' : 'Scan SMC Now'}
+            </button>
+            <button onClick={sendTestTelegram} disabled={testingTg} className="flex-1 sm:flex-none text-center bg-sky-600 text-white font-mono text-[10px] sm:text-[11px] tracking-wider uppercase px-3 sm:px-4 py-2 hover:bg-sky-700 disabled:opacity-50 active:scale-95 transition-all whitespace-nowrap cursor-pointer">
+              {testingTg ? 'Sending…' : 'Test Telegram'}
+            </button>
           </div>
         </div>
       </header>
 
       <main className="max-w-[1420px] mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6">
-        {/* Top Status Banner */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {(err || notice) && (
+          <div className={`p-3 font-mono text-xs border ${err || !notice?.ok ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-emerald-50 text-emerald-800 border-emerald-300'}`}>
+            {err || notice?.text}
+          </div>
+        )}
+
+        {/* Top Signal, Balance & Performance Status Banner */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
           <div className="bg-white border border-[var(--line)] p-4">
-            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Live Account Balances</div>
-            <div className="font-display text-lg mt-1 space-y-1 max-h-20 overflow-y-auto">
+            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Active Signal Status</div>
+            {activeSignal ? (
+              <div className="mt-1.5 space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className={`font-display text-xl font-semibold ${activeSignal.direction === 'LONG' ? 'text-[#1A9E63]' : 'text-red-600'}`}>
+                    {activeSignal.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT'}
+                  </span>
+                  <span className={`font-mono text-[10px] px-1.5 py-0.5 border ${statusBadgeClass(activeSignal.status)}`}>
+                    {activeSignal.status}
+                  </span>
+                </div>
+                <div className="font-mono text-[11px] text-[var(--muted)]">
+                  Entry ${Number(activeSignal.entry_price).toLocaleString()} · RR 1:{activeSignal.rr_ratio}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-2">
+                <span className="font-mono text-xs px-2 py-1 bg-slate-100 text-slate-700 border border-slate-300 inline-block">
+                  SCANNING (No Active Signal)
+                </span>
+                <div className="font-mono text-[11px] text-[var(--muted)] mt-1.5 break-words">
+                  {status?.smc?.reason || 'Awaiting HTF Bias + Sweep + 15m CHoCH/BOS'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[var(--line)] p-4">
+            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Delta Account Balance</div>
+            <div className="mt-1 space-y-1 max-h-20 overflow-y-auto">
               {status?.wallet_balances && status.wallet_balances.length > 0 ? (
-                status.wallet_balances.map((b, idx) => (
-                  <div key={idx} className="flex justify-between text-xs font-mono">
-                    <span>{b.asset_symbol}:</span>
-                    <span className="font-medium">${Number(b.balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                (status.wallet_balances.filter((b) => Number(b.balance || 0) > 0).length > 0
+                  ? status.wallet_balances.filter((b) => Number(b.balance || 0) > 0)
+                  : status.wallet_balances.slice(0, 2)
+                ).map((b, idx) => (
+                  <div key={idx}>
+                    <div className="flex justify-between items-baseline font-display text-lg">
+                      <span className="font-mono text-xs text-[var(--muted)]">{b.asset_symbol || b.asset}</span>
+                      <span>{Number(b.balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</span>
+                    </div>
+                    {b.balance_inr !== undefined && Number(b.balance || 0) > 0 && (
+                      <div className="font-mono text-[10px] text-[var(--muted)] text-right">
+                        ≈ ₹{Number(b.balance_inr).toFixed(2)} INR
+                      </div>
+                    )}
                   </div>
                 ))
               ) : (
-                <div>${status ? Number(status.equity).toLocaleString(undefined, { minimumFractionDigits: 2 }) : '10,000.00'}</div>
+                <div className="font-mono text-xs text-[var(--muted)] mt-2 break-words">
+                  {status?.balance_error ? `Auth error: ${status.balance_error}` : 'Fetching wallet balance…'}
+                </div>
               )}
             </div>
-            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">{status?.paper_mode ? 'Paper Mode' : 'Live Delta Exchange'}</div>
+            <div className="font-mono text-[10px] text-[var(--muted)] mt-1">Read-only Delta Wallet</div>
           </div>
+
           <div className="bg-white border border-[var(--line)] p-4">
-            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Daily PnL vs Cap</div>
-            <div className={`font-display text-2xl mt-1 ${(status?.daily_pnl ?? 0) >= 0 ? 'text-[#1A9E63]' : 'text-red-600'}`}>
-              {(status?.daily_pnl ?? 0) >= 0 ? '+' : ''}{Number(status?.daily_pnl ?? 0).toFixed(2)} USDT
+            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Win Rate &amp; Signals</div>
+            <div className="font-display text-2xl mt-1">{Number(stats.win_rate_pct ?? 0).toFixed(1)}%</div>
+            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
+              {stats.wins ?? 0}W / {stats.losses ?? 0}L · {stats.total_signals ?? 0} total ({stats.expired_or_invalidated ?? 0} exp)
             </div>
-            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">Cap: {cfg?.delta?.daily_loss_cap_pct ?? 3.0}% max loss</div>
           </div>
+
           <div className="bg-white border border-[var(--line)] p-4">
-            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Risk Gates & Status</div>
-            <div className={`font-mono text-sm font-medium mt-2 px-2 py-1 inline-block ${status?.is_halted ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'}`}>
-              {status?.is_halted ? `HALTED: ${status.halt_reason}` : (status?.gates_passed ? 'All Gates Passed (Active)' : status?.gate_reason || 'OK')}
+            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Avg RR &amp; Max Drawdown</div>
+            <div className={`font-display text-2xl mt-1 ${(stats.net_r ?? 0) >= 0 ? 'text-[#1A9E63]' : 'text-red-600'}`}>
+              {(stats.net_r ?? 0) >= 0 ? '+' : ''}{Number(stats.net_r ?? 0).toFixed(2)}R
             </div>
-            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">Consecutive losses: {status?.consecutive_losses ?? 0}</div>
+            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
+              Avg: {Number(stats.average_rr ?? 0).toFixed(2)}R · Max DD: {Number(stats.max_drawdown_r ?? 0).toFixed(2)}R
+            </div>
           </div>
+
           <div className="bg-white border border-[var(--line)] p-4">
-            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">BTC Perpetual Price</div>
+            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">BTC Perpetual (Read-Only)</div>
             <div className="font-display text-2xl mt-1">${Number(btcPrice).toLocaleString()}</div>
-            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">Symbol: BTCUSD · 15m Candle Engine</div>
+            <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
+              Bias: <b>{status?.smc?.htf_bias ?? 'SCANNING'}</b> · Session: {status?.smc?.session ?? 'UTC'}
+            </div>
+          </div>
+        </div>
+
+        {/* Latest Signal Detail & SMC Pipeline */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-[var(--line)] p-5 space-y-4">
+            <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
+              <h2 className="font-display text-lg font-medium">{activeSignal ? 'Active Signal' : 'Latest Signal'}</h2>
+              <span className="font-mono text-xs text-[var(--muted)]">Manual Execution Only (Phase 1)</span>
+            </div>
+            {!latestSignal ? (
+              <div className="py-10 text-center font-mono text-xs text-[var(--muted)]">
+                No signals generated yet. Engine evaluates BTCUSD every 60s on 15m/1h/4h structure.
+              </div>
+            ) : (
+              <div className="space-y-2.5 font-mono text-xs">
+                <div className="flex justify-between items-center bg-[var(--paper)] p-3 border border-[var(--line)]">
+                  <span>Direction / Status:</span>
+                  <div className="flex items-center gap-2">
+                    <b className={latestSignal.direction === 'LONG' ? 'text-[#1A9E63]' : 'text-red-600'}>
+                      {latestSignal.direction} ({latestSignal.timeframe || '15m'})
+                    </b>
+                    <span className={`px-2 py-0.5 text-[10px] border ${statusBadgeClass(latestSignal.status)}`}>{latestSignal.status}</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-[var(--paper)] p-3 border border-[var(--line)] flex justify-between">
+                    <span>Entry:</span>
+                    <b>${Number(latestSignal.entry_price).toLocaleString()}</b>
+                  </div>
+                  <div className="bg-[var(--paper)] p-3 border border-[var(--line)] flex justify-between">
+                    <span>Stop Loss:</span>
+                    <b className="text-red-600">${Number(latestSignal.stop_loss).toLocaleString()}</b>
+                  </div>
+                  <div className="bg-[var(--paper)] p-3 border border-[var(--line)] flex justify-between">
+                    <span>TP1 (1:{latestSignal.rr_ratio}):</span>
+                    <b className="text-[#1A9E63]">${Number(latestSignal.tp1).toLocaleString()}</b>
+                  </div>
+                  <div className="bg-[var(--paper)] p-3 border border-[var(--line)] flex justify-between">
+                    <span>TP2 (1:{latestSignal.rr_tp2 ?? latestSignal.rr_ratio}):</span>
+                    <b className="text-[#1A9E63]">${Number(latestSignal.tp2).toLocaleString()}</b>
+                  </div>
+                </div>
+                {Array.isArray(latestSignal.entry_zone) && (
+                  <div className="flex justify-between bg-[var(--paper)] p-3 border border-[var(--line)]">
+                    <span>Entry Zone Range:</span>
+                    <b>${Number(latestSignal.entry_zone[0]).toLocaleString()} – ${Number(latestSignal.entry_zone[1]).toLocaleString()}</b>
+                  </div>
+                )}
+                <div className="bg-[var(--paper)] p-3 border border-[var(--line)]">
+                  <div className="text-[10px] uppercase text-[var(--muted)]">Reason &amp; Timestamp</div>
+                  <div className="mt-1 font-medium text-[var(--ink)]">{latestSignal.reason}</div>
+                  <div className="mt-1 text-[10px] text-[var(--muted)]">{latestSignal.created_iso} · ID: {latestSignal.id}</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[var(--line)] p-5 space-y-4">
+            <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
+              <h2 className="font-display text-lg font-medium">SMC Signal Rules &amp; Guardrails</h2>
+              <span className="font-mono text-xs text-[var(--muted)]">EXECUTION_ENABLED = false</span>
+            </div>
+            <div className="space-y-2 font-mono text-xs">
+              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between gap-2">
+                <span>1. HTF Bias (4H/1H + EMA 9/21):</span>
+                <b>{status?.smc?.htf_bias ?? 'SCANNING'}</b>
+              </div>
+              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between gap-2">
+                <span>2-4. Setup Pipeline:</span>
+                <b>BSL/SSL Sweep → 15m CHoCH/BOS → FVG / OB</b>
+              </div>
+              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between gap-2">
+                <span>Sessions &amp; News Filter:</span>
+                <b>London 07-10 · NY 12:30-16 UTC · NFP/CPI Guard</b>
+              </div>
+              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between gap-2">
+                <span>Telegram &amp; Signal Lifecycle:</span>
+                <b>{status?.telegram_configured ? 'Bot Ready' : 'Set Token in .env'} · Min 1:{cfg?.smc?.min_rr_ratio ?? 2} RR</b>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -288,7 +457,7 @@ export default function App() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
           <ChartCard
             title="BTC price (this session)"
-            subtitle="Updates every 5 seconds while this page is open"
+            subtitle="Updates automatically via read-only Delta feed"
             empty={priceHistory.length < 2 ? 'Collecting price data. Make sure the server is running.' : null}
           >
             <ResponsiveContainer width="100%" height="100%">
@@ -297,8 +466,8 @@ export default function App() {
                 <XAxis dataKey="t" tick={AXIS} minTickGap={40} />
                 <YAxis domain={['auto', 'auto']} tick={AXIS} width={70} tickFormatter={(v) => v.toLocaleString()} />
                 <Tooltip contentStyle={TIP} formatter={(v) => [money(v), 'Price']} />
-                {status?.position?.entry_price && (
-                  <ReferenceLine y={Number(status.position.entry_price)} stroke={INK} strokeDasharray="4 4" label={{ value: 'Entry', ...AXIS, position: 'insideTopRight' }} />
+                {activeSignal?.entry_price && (
+                  <ReferenceLine y={Number(activeSignal.entry_price)} stroke={INK} strokeDasharray="4 4" label={{ value: 'Entry', ...AXIS, position: 'insideTopRight' }} />
                 )}
                 <Line type="monotone" dataKey="price" stroke={INK} strokeWidth={1.5} dot={false} isAnimationActive={false} />
               </LineChart>
@@ -306,19 +475,19 @@ export default function App() {
           </ChartCard>
 
           <ChartCard
-            title="PnL per trade (execution tape)"
-            subtitle="Follows the filters on the tape table below"
-            empty={tapeBars.length === 0 ? 'No trades with a PnL value yet.' : null}
+            title="Outcome (R-Multiple per closed signal)"
+            subtitle="Resolved TP1/TP2 wins and SL losses"
+            empty={signalRBars.length === 0 ? 'No closed signals with an R outcome yet.' : null}
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={tapeBars} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+              <BarChart data={signalRBars} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
                 <XAxis dataKey="n" tick={AXIS} />
-                <YAxis tick={AXIS} width={55} />
-                <Tooltip contentStyle={TIP} formatter={(v) => [money(v), 'PnL']} labelFormatter={(l) => `Trade ${l}`} />
+                <YAxis tick={AXIS} width={45} tickFormatter={(v) => `${v}R`} />
+                <Tooltip contentStyle={TIP} formatter={(v) => [`${v}R`, 'Outcome']} labelFormatter={(l) => `Signal ${l}`} />
                 <ReferenceLine y={0} stroke={INK} />
-                <Bar dataKey="pnl" isAnimationActive={false}>
-                  {tapeBars.map((d, i) => <Cell key={i} fill={d.pnl >= 0 ? GREEN : RED} />)}
+                <Bar dataKey="r" isAnimationActive={false}>
+                  {signalRBars.map((d, i) => <Cell key={i} fill={d.r >= 0 ? GREEN : RED} />)}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -328,62 +497,78 @@ export default function App() {
         {/* Google Gemini AI Market Analyst Card */}
         <AIAnalystCard />
 
-        {/* Open Position & Strategy Pipeline Details */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white border border-[var(--line)] p-5 space-y-4">
-            <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
-              <h2 className="font-display text-lg font-medium">Open Position (Single Bot)</h2>
-              <span className="font-mono text-xs text-[var(--muted)]">Source of Truth: Delta Exchange</span>
-            </div>
-            {!status?.position ? (
-              <div className="py-12 text-center font-mono text-xs text-[var(--muted)]">
-                No open position. Engine is FLAT, waiting for Trend or Range signal &amp; positive score (&gt;+0.6 or &lt;-0.6).
-              </div>
-            ) : (
-              <div className="space-y-3 font-mono text-xs">
-                <div className="flex justify-between bg-[var(--paper)] p-3 border border-[var(--line)]">
-                  <span>Side / Size:</span>
-                  <b className={status.position.side === 'long' ? 'text-[#1A9E63]' : 'text-red-600'}>{status.position.side.toUpperCase()} ({status.position.size} contracts)</b>
-                </div>
-                <div className="flex justify-between bg-[var(--paper)] p-3 border border-[var(--line)]">
-                  <span>Entry Price:</span>
-                  <b>${Number(status.position.entry_price).toLocaleString()}</b>
-                </div>
-                <div className="flex justify-between bg-[var(--paper)] p-3 border border-[var(--line)]">
-                  <span>Liquidation Price:</span>
-                  <b>${Number(status.position.liquidation_price).toLocaleString()}</b>
-                </div>
-                <div className="flex justify-between bg-[var(--paper)] p-3 border border-[var(--line)]">
-                  <span>Unrealized PnL:</span>
-                  <b className={status.position.unrealized_pnl >= 0 ? 'text-[#1A9E63]' : 'text-red-600'}>${status.position.unrealized_pnl.toFixed(2)}</b>
-                </div>
-              </div>
-            )}
+        {/* Signal History Table */}
+        <div className="bg-white border border-[var(--line)] p-5 space-y-3">
+          <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
+            <h2 className="font-display text-lg font-medium">Signal History &amp; Outcomes (File + MongoDB Persisted)</h2>
+            <span className="font-mono text-xs text-[var(--muted)]">Live /signals</span>
           </div>
 
-          <div className="bg-white border border-[var(--line)] p-5 space-y-4">
-            <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
-              <h2 className="font-display text-lg font-medium">Strategy &amp; Decision Pipeline</h2>
-              <span className="font-mono text-xs text-[var(--muted)]">Evaluated every 15m closed candle</span>
-            </div>
-            <div className="space-y-2 font-mono text-xs">
-              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between">
-                <span>Active Regime:</span>
-                <b>TREND / RANGE (ADX &amp; Bollinger Squeeze)</b>
-              </div>
-              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between">
-                <span>Strategies Enabled:</span>
-                <b>Trend EMA (9/21) + Range RSI/BB</b>
-              </div>
-              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between">
-                <span>1h Higher-Timeframe Filter:</span>
-                <b>Active (EMA 50/200 trend alignment)</b>
-              </div>
-              <div className="p-3 bg-[var(--paper)] border border-[var(--line)] flex justify-between">
-                <span>Risk per Trade:</span>
-                <b>{cfg?.delta?.risk_per_trade_pct ?? 0.5}% of Equity (SL = 1.5× ATR)</b>
-              </div>
-            </div>
+          <FilterBar
+            shown={signalRows.length}
+            total={signals.length}
+            onClear={clearSigFilters}
+            onExport={() => downloadCSV('smc-signals.csv', signalRows.map(({ _i, ...r }) => r))}
+          >
+            <Select label="Status" value={sigStatus} onChange={setSigStatus} options={[
+              { value: 'all', label: 'All' }, ...sigStatuses.map((s) => ({ value: s, label: s })),
+            ]} />
+            <Select label="Direction" value={sigDir} onChange={setSigDir} options={[
+              { value: 'all', label: 'All' }, { value: 'LONG', label: 'LONG' }, { value: 'SHORT', label: 'SHORT' },
+            ]} />
+            <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-widest text-[var(--muted)]">
+              Search
+              <input
+                value={sigSearch}
+                onChange={(e) => setSigSearch(e.target.value)}
+                placeholder="Reason / setup"
+                className="bg-white border border-[var(--line)] text-[var(--ink)] normal-case tracking-normal text-xs px-2 py-1.5 w-[150px]"
+              />
+            </label>
+            <Select label="Sort" value={sigSort} onChange={setSigSort} options={[
+              { value: 'latest', label: 'Latest first' },
+              { value: 'oldest', label: 'Oldest first' },
+              { value: 'best_r', label: 'Best R' },
+            ]} />
+          </FilterBar>
+
+          <div className="overflow-x-auto max-h-[340px] overflow-y-auto font-mono text-xs border border-[var(--line)]">
+            <table className="w-full text-left min-w-[760px]">
+              <thead className="bg-[var(--paper)] border-b border-[var(--line)] text-[var(--muted)] text-[10px] uppercase tracking-widest sticky top-0">
+                <tr>
+                  <th className="p-2">Status</th>
+                  <th className="p-2">Time (UTC)</th>
+                  <th className="p-2">Dir</th>
+                  <th className="p-2">Entry</th>
+                  <th className="p-2">SL</th>
+                  <th className="p-2">TP1 / TP2</th>
+                  <th className="p-2">RR</th>
+                  <th className="p-2">Outcome</th>
+                  <th className="p-2">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--line)]">
+                {signals.length === 0 && <tr><td colSpan={9} className="p-4 text-center text-[var(--muted)]">No SMC signals logged yet.</td></tr>}
+                {signals.length > 0 && signalRows.length === 0 && <tr><td colSpan={9} className="p-4 text-center text-[var(--muted)]">No signals match these filters.</td></tr>}
+                {signalRows.map((s) => (
+                  <tr key={s.id || s._i} className="hover:bg-[var(--paper)]">
+                    <td className="p-2">
+                      <span className={`px-1.5 py-0.5 border text-[10px] font-medium ${statusBadgeClass(s.status)}`}>{s.status}</span>
+                    </td>
+                    <td className="p-2 text-[11px] text-[var(--muted)]">{s.created_iso ? s.created_iso.slice(0, 16).replace('T', ' ') : '-'}</td>
+                    <td className={`p-2 font-semibold ${s.direction === 'LONG' ? 'text-[#1A9E63]' : 'text-red-600'}`}>{s.direction}</td>
+                    <td className="p-2">${Number(s.entry_price || 0).toLocaleString()}</td>
+                    <td className="p-2 text-red-600">${Number(s.stop_loss || 0).toLocaleString()}</td>
+                    <td className="p-2 text-[#1A9E63]">${Number(s.tp1 || 0).toLocaleString()} / ${Number(s.tp2 || 0).toLocaleString()}</td>
+                    <td className="p-2">1:{s.rr_ratio}</td>
+                    <td className={`p-2 font-medium ${(s.realized_r ?? 0) > 0 ? 'text-[#1A9E63]' : (s.realized_r ?? 0) < 0 ? 'text-red-600' : 'text-[var(--muted)]'}`}>
+                      {s.realized_r !== null && s.realized_r !== undefined ? `${s.realized_r >= 0 ? '+' : ''}${s.realized_r}R` : '-'}
+                    </td>
+                    <td className="p-2 text-[11px]">{s.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -391,16 +576,16 @@ export default function App() {
         <div className="bg-white border border-[var(--line)] p-5 space-y-4">
           <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
             <div>
-              <h2 className="font-display text-lg font-medium">Backtest Results (Walk-Forward Strategy Validation)</h2>
-              <p className="font-mono text-xs text-[var(--muted)] mt-0.5">Runs the exact same engine &amp; strategy code path over historical Delta candles with fees &amp; slippage.</p>
+              <h2 className="font-display text-lg font-medium">SMC Historical Validation (Read-Only Backtest)</h2>
+              <p className="font-mono text-xs text-[var(--muted)] mt-0.5">Evaluates the SMC strategy rules over historical Delta BTCUSD candles.</p>
             </div>
-            <button onClick={runBacktest} disabled={loadingBt} className="bg-[var(--ink)] text-white font-mono text-xs uppercase tracking-widest px-4 py-2 hover:bg-black disabled:opacity-50">
+            <button onClick={runBacktest} disabled={loadingBt} className="bg-[var(--ink)] text-white font-mono text-xs uppercase tracking-widest px-4 py-2 hover:bg-black disabled:opacity-50 cursor-pointer">
               {loadingBt ? 'Running…' : 'Run Backtest'}
             </button>
           </div>
 
           {!backtest ? (
-            <div className="py-8 text-center font-mono text-xs text-[var(--muted)]">Click "Run Backtest" to evaluate performance metrics on Delta historical data.</div>
+            <div className="py-8 text-center font-mono text-xs text-[var(--muted)]">Click "Run Backtest" to evaluate historical SMC performance.</div>
           ) : (
             <div className="space-y-5 font-mono text-xs">
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
@@ -430,10 +615,9 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Backtest charts */}
               {btTrades.length > 0 && (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <ChartCard title="Equity curve" subtitle="Account value after each trade">
+                  <ChartCard title="Equity curve" subtitle="Simulated value after each signal">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={btCurve} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                         <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
@@ -445,7 +629,7 @@ export default function App() {
                     </ResponsiveContainer>
                   </ChartCard>
 
-                  <ChartCard title="Drawdown" subtitle="Percent below the previous equity peak">
+                  <ChartCard title="Drawdown" subtitle="Percent below previous equity peak">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={btCurve} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                         <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
@@ -474,7 +658,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Backtest trade table with filters */}
               {btTrades.length > 0 && (
                 <div className="space-y-3">
                   <FilterBar
@@ -522,83 +705,6 @@ export default function App() {
               )}
             </div>
           )}
-        </div>
-
-        {/* Execution Tape */}
-        <div className="bg-white border border-[var(--line)] p-5 space-y-3">
-          <div className="flex justify-between items-center border-b border-[var(--line)] pb-3">
-            <h2 className="font-display text-lg font-medium">Recent Trades &amp; Execution Tape (MongoDB Persisted)</h2>
-            <span className="font-mono text-xs text-[var(--muted)]">Live /trades</span>
-          </div>
-
-          <FilterBar
-            shown={tapeRows.length}
-            total={trades.length}
-            onClear={clearTapeFilters}
-            onExport={() => downloadCSV('execution-tape.csv', tapeRows.map(({ _i, _pnl, _status, ...r }) => ({ status: _status, pnl: _pnl, ...r })))}
-          >
-            <Select label="Status" value={tStatus} onChange={setTStatus} options={[
-              { value: 'all', label: 'All' }, ...tStatuses.map((s) => ({ value: s, label: s })),
-            ]} />
-            <Select label="Side" value={tSide} onChange={setTSide} options={[
-              { value: 'all', label: 'All' }, { value: 'long', label: 'Long' }, { value: 'short', label: 'Short' },
-            ]} />
-            <Select label="PnL" value={tResult} onChange={setTResult} options={[
-              { value: 'all', label: 'All' }, { value: 'profit', label: 'Profit' }, { value: 'loss', label: 'Loss' },
-            ]} />
-            <label className="flex flex-col gap-1 font-mono text-[10px] uppercase tracking-widest text-[var(--muted)]">
-              Symbol
-              <input
-                value={tSearch}
-                onChange={(e) => setTSearch(e.target.value)}
-                placeholder="e.g. BTCUSD"
-                className="bg-white border border-[var(--line)] text-[var(--ink)] normal-case tracking-normal text-xs px-2 py-1.5 w-[130px]"
-              />
-            </label>
-            <Select label="Sort" value={tSort} onChange={setTSort} options={[
-              { value: 'order', label: 'As received' }, { value: 'reverse', label: 'Reversed' },
-              { value: 'best', label: 'Best PnL' }, { value: 'worst', label: 'Worst PnL' },
-            ]} />
-          </FilterBar>
-
-          <div className="overflow-x-auto max-h-[300px] overflow-y-auto font-mono text-xs border border-[var(--line)]">
-            <table className="w-full text-left min-w-[620px]">
-              <thead className="bg-[var(--paper)] border-b border-[var(--line)] text-[var(--muted)] text-[10px] uppercase tracking-widest sticky top-0">
-                <tr>
-                  <th className="p-2">Status</th>
-                  <th className="p-2">Symbol</th>
-                  <th className="p-2">Side</th>
-                  <th className="p-2">Entry Price</th>
-                  <th className="p-2">Stop Loss</th>
-                  <th className="p-2">Take Profit</th>
-                  <th className="p-2">Qty</th>
-                  <th className="p-2">PnL</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--line)]">
-                {trades.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-[var(--muted)]">No trades recorded in MongoDB yet.</td></tr>}
-                {trades.length > 0 && tapeRows.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-[var(--muted)]">No trades match these filters.</td></tr>}
-                {tapeRows.map((tr) => (
-                  <tr key={tr._i} className="hover:bg-[var(--paper)]">
-                    <td className="p-2">
-                      <span className={`px-1.5 py-0.5 border text-[10px] font-medium ${tr._status === 'CLOSED' ? 'bg-slate-100 text-slate-700 border-slate-300' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
-                        {tr._status}
-                      </span>
-                    </td>
-                    <td className="p-2">{tr.symbol}</td>
-                    <td className="p-2 font-medium uppercase">{tr.side}</td>
-                    <td className="p-2">${Number(tr.entry_price || tr.price || 0).toLocaleString()}</td>
-                    <td className="p-2">{tr.stop_loss ? `$${Number(tr.stop_loss).toLocaleString()}` : '-'}</td>
-                    <td className="p-2">{tr.take_profit ? `$${Number(tr.take_profit).toLocaleString()}` : '-'}</td>
-                    <td className="p-2">{tr.qty} BTC</td>
-                    <td className={`p-2 font-medium ${(tr._pnl ?? 0) >= 0 ? 'text-[#1A9E63]' : 'text-red-600'}`}>
-                      {tr._pnl !== null ? `$${tr._pnl.toFixed(2)}` : '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </main>
     </div>

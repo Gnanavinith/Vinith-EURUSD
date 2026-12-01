@@ -1,7 +1,7 @@
 """
 Google Gemini AI Market Analyst & Notification Dispatcher.
 Integrates Google AI Studio / Gemini API to analyze market metrics,
-generate institutional-grade commentary, and dispatch alerts to Instagram & WhatsApp.
+generate institutional-grade commentary, and dispatch alerts to Telegram.
 """
 
 import os
@@ -150,45 +150,33 @@ class GeminiMarketAnalyst:
         return analysis
 
     def format_for_messenger(self, analysis: Dict[str, Any]) -> str:
-        """Formats analysis for Instagram Direct and WhatsApp messaging."""
+        """Formats analysis for Telegram Bot messaging."""
         bias_emoji = "🟢" if "BULL" in analysis.get("bias", "") else "🔴" if "BEAR" in analysis.get("bias", "") else "🟡"
         insights_str = "\n".join([f"• {i}" for i in analysis.get("insights", [])])
 
         return (
-            f"🤖 *AI MARKET INTELLIGENCE* (Google Gemini)\n\n"
-            f"• *Asset:* {analysis.get('symbol')} (${analysis.get('price', 0):,.2f})\n"
-            f"• *Stance:* {bias_emoji} {analysis.get('bias')} ({analysis.get('confidence')})\n"
-            f"• *Regime:* {analysis.get('regime')}\n"
-            f"• *Levels:* Supp: {analysis.get('key_support')} | Res: {analysis.get('key_resistance')}\n\n"
-            f"📌 *Summary:* {analysis.get('summary')}\n\n"
-            f"💡 *Key Insights:*\n{insights_str}\n\n"
-            f"⏱️ _{analysis.get('iso_time')}_"
+            f"🤖 AI MARKET INTELLIGENCE (Google Gemini)\n\n"
+            f"Asset: {analysis.get('symbol')} (${analysis.get('price', 0):,.2f})\n"
+            f"Stance: {bias_emoji} {analysis.get('bias')} ({analysis.get('confidence')})\n"
+            f"Regime: {analysis.get('regime')}\n"
+            f"Levels: Supp {analysis.get('key_support')} | Res {analysis.get('key_resistance')}\n\n"
+            f"Summary: {analysis.get('summary')}\n\n"
+            f"Key Insights:\n{insights_str}\n\n"
+            f"{analysis.get('iso_time')}"
         )
 
     def dispatch_notifications(self, analysis: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatches formatted message to Instagram and WhatsApp."""
+        """Dispatches formatted message solely to Telegram."""
         msg = self.format_for_messenger(analysis)
-        results = {"instagram": False, "whatsapp": False, "details": {}}
+        results: Dict[str, Any] = {"telegram": False, "details": {}}
 
-        # Instagram
         try:
-            from app.instagram import instagram_notifier
-            if instagram_notifier.is_configured():
-                ig_ok, ig_detail = instagram_notifier.send_message_detailed(msg)
-                results["instagram"] = ig_ok
-                results["details"]["instagram"] = ig_detail
+            from app.telegram import telegram_notifier
+            tg_ok, tg_detail = telegram_notifier.send_message(msg)
+            results["telegram"] = tg_ok
+            results["details"]["telegram"] = tg_detail
         except Exception as e:
-            results["details"]["instagram"] = str(e)
-
-        # WhatsApp
-        try:
-            from app.whatsapp import whatsapp_notifier
-            if whatsapp_notifier.is_configured():
-                wa_ok = whatsapp_notifier.send_message(msg)
-                results["whatsapp"] = wa_ok
-                results["details"]["whatsapp"] = "Sent" if wa_ok else "Failed"
-        except Exception as e:
-            results["details"]["whatsapp"] = str(e)
+            results["details"]["telegram"] = str(e)
 
         return results
 

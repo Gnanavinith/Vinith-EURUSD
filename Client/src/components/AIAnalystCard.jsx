@@ -32,20 +32,20 @@ export default function AIAnalystCard() {
     }
   }
 
-  const handleSendToInstagram = async () => {
+  const handleSendToTelegram = async () => {
     setBroadcasting(true)
     setMsgStatus(null)
     try {
       const res = await generateAIAnalysis(true)
       if (res && res.success) {
         if (res.analysis) setAnalysis(res.analysis)
-        const igDetail = res?.dispatch?.details?.instagram
-        const isOk = res?.dispatch?.instagram
+        const tgDetail = res?.dispatch?.details?.telegram
+        const isOk = res?.dispatch?.telegram
         setMsgStatus({
           ok: isOk,
           text: isOk
-            ? 'Analysis sent to Instagram successfully!'
-            : `Instagram status: ${igDetail || 'Window closed (recipient must DM @tanglome first)'}`,
+            ? 'Analysis sent to Telegram successfully!'
+            : `Telegram status: ${tgDetail || 'Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID'}`,
         })
       } else {
         setMsgStatus({ ok: false, text: 'Dispatch failed: ' + (res?.error || 'Unknown error') })
@@ -97,11 +97,11 @@ export default function AIAnalystCard() {
           </button>
           <button
             type="button"
-            onClick={handleSendToInstagram}
+            onClick={handleSendToTelegram}
             disabled={loading || broadcasting}
-            className="flex-1 sm:flex-none bg-gradient-to-r from-purple-600 to-pink-600 text-white font-mono text-[11px] uppercase tracking-wider px-3 py-1.5 hover:opacity-95 active:scale-95 disabled:opacity-50 transition-all cursor-pointer shadow-sm"
+            className="flex-1 sm:flex-none bg-sky-600 text-white font-mono text-[11px] uppercase tracking-wider px-3 py-1.5 hover:bg-sky-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer shadow-sm"
           >
-            {broadcasting ? 'Sending…' : 'Send to Instagram'}
+            {broadcasting ? 'Sending…' : 'Send to Telegram'}
           </button>
         </div>
       </div>

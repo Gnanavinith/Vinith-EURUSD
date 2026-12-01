@@ -3,35 +3,27 @@ export default function PrivacyPolicy() {
     <div className="min-h-screen bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-3xl mx-auto bg-white p-8 border border-gray-200 shadow-sm">
         <h1 className="text-3xl font-bold text-gray-900 mb-6">Privacy Policy</h1>
-        <p className="text-sm text-gray-500 mb-6">Last updated: November 18, 2026</p>
+        <p className="text-sm text-gray-500 mb-6">Last updated: December 1, 2026</p>
 
         <div className="space-y-4 text-gray-700 text-sm leading-relaxed">
           <p>
-            Welcome to <strong>Complete Trade Auto</strong> ("we", "our", or "us"). We respect your privacy and are committed to protecting your personal data. This privacy policy informs you how we handle your information when you use our automated Bitcoin trading platform and Instagram/WhatsApp notification services.
+            Welcome to <strong>Complete Trade Auto</strong> ("we", "our", or "us"). This privacy policy explains how we handle data when delivering Bitcoin SMC market analysis and trade signals via our dashboard and Telegram bot.
           </p>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-4">1. Information We Collect</h2>
           <p>
-            When you connect your Meta / Instagram account or use our trading dashboard, we may collect basic profile information such as your user ID, username, and messages sent through the Instagram Messaging API strictly for the purpose of sending automated trade execution alerts, market regime analysis, and PnL summaries to you.
+            When you connect your Telegram chat with our bot, only your Telegram chat ID is used to deliver automated BTC SMC signal alerts and market intelligence updates.
           </p>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-4">2. How We Use Your Information</h2>
-          <p>
-            We use the collected information solely to:
-          </p>
           <ul className="list-disc pl-5 space-y-1">
-            <li>Deliver real-time trade signals, entry/exit notifications, and equity updates via Instagram Direct Message.</li>
-            <li>Maintain and secure the automated trading engine operations.</li>
+            <li>Deliver real-time BTC SMC trade signals and follow-up updates (entry zone touched, TP/SL hit, invalidation) via Telegram.</li>
+            <li>Log signal outcomes internally to track win rate, average risk-to-reward ratio, and drawdown.</li>
           </ul>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-4">3. Data Security & Sharing</h2>
           <p>
-            We implement robust security measures to protect your credentials and data. We do not sell, trade, or otherwise transfer your personal information to outside parties. All API keys and tokens are encrypted and stored securely.
-          </p>
-
-          <h2 className="text-lg font-semibold text-gray-900 mt-4">4. Contact Us</h2>
-          <p>
-            If you have any questions regarding this Privacy Policy, you can reach out via our GitHub repository or support channel.
+            API tokens and credentials are stored securely in environment variables and are never shared with third parties.
           </p>
         </div>
       </div>

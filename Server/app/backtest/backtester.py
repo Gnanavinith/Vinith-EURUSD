@@ -7,23 +7,33 @@ import logging
 from typing import List, Dict, Any, Optional
 
 from app.aggregator import Aggregator
-from app.strategies.trend_ema import TrendEmaStrategy
-from app.strategies.range_rsi_bb import RangeRsiBbStrategy
-from app.risk import RiskManager, RiskConfig
+from app.config import config, StrategyConfig, RiskConfig
+from app.strategies.smc import SmcStrategy
+from app.risk import RiskManager
 from app.indicators import atr
 
 log = logging.getLogger("backtester")
 
 
 class Backtester:
-    def __init__(self, df_15m: pd.DataFrame, df_1h: Optional[pd.DataFrame] = None, initial_equity: float = 10000.0, taker_fee_pct: float = 0.0005, slippage_pct: float = 0.0002):
+    def __init__(
+        self,
+        df_15m: pd.DataFrame,
+        df_1h: Optional[pd.DataFrame] = None,
+        initial_equity: float = 10000.0,
+        taker_fee_pct: float = 0.0005,
+        slippage_pct: float = 0.0002,
+        strategy_cfg: Optional[StrategyConfig] = None,
+        risk_cfg: Optional[RiskConfig] = None,
+    ):
         self.df_15m = df_15m.copy()
         self.df_1h = df_1h.copy() if df_1h is not None else None
         self.initial_equity = initial_equity
         self.taker_fee_pct = taker_fee_pct
         self.slippage_pct = slippage_pct
-        self.risk_manager = RiskManager(RiskConfig(), initial_equity=initial_equity)
-        self.aggregator = Aggregator([TrendEmaStrategy(), RangeRsiBbStrategy()], weights=[1.0, 1.0])
+        self.risk_manager = RiskManager(risk_cfg or config.risk, initial_equity=initial_equity)
+        self.smc_strategy = SmcStrategy(strategy_cfg or config.strategy, risk_cfg or config.risk)
+        self.aggregator = Aggregator([self.smc_strategy], weights=[1.0])
 
     def run(self) -> Dict[str, Any]:
         equity = self.initial_equity
@@ -113,40 +123,43 @@ class Backtester:
                             df_1h_slice = self.df_1h.iloc[:50] # fallback
 
                     action, score, regime = self.aggregator.decide(current_bar, df_1h_slice)
+                    smc_sig = self.smc_strategy.last_signal
                     if action == "flat":
                         if regime.value in ("CHAOS", "UNKNOWN"):
                             r_key = f"Regime: {regime.value}"
+                        elif smc_sig and smc_sig.reason:
+                            r_key = smc_sig.reason.split(":")[0] if ":" in smc_sig.reason else smc_sig.reason
                         elif abs(score) < 0.6:
                             r_key = f"Score Threshold Unmet ({score:.2f})"
                         else:
                             r_key = "HTF Trend / Veto Filter"
                         flat_reasons_count[r_key] = flat_reasons_count.get(r_key, 0) + 1
                     else:
-                        trades_taken += 1
-                        contracts, sl, tp = self.risk_manager.calculate_position_size(price, atr_val, equity)
-                        if action == "long":
-                            entry_price = price * (1 + self.slippage_pct)
+                        if smc_sig and smc_sig.action == action and smc_sig.stop_loss and smc_sig.take_profit:
+                            contracts, sl, tp = self.risk_manager.calculate_smc_position_size(
+                                entry_price=price,
+                                stop_loss_price=smc_sig.stop_loss,
+                                take_profit_price=smc_sig.take_profit,
+                                equity=equity,
+                                side=action,
+                            )
+                        else:
+                            contracts, sl, tp = self.risk_manager.calculate_position_size(price, atr_val, equity)
+                            if action == "short" and contracts > 0:
+                                sl = price + (price - sl)
+                                tp = price - (tp - price)
+
+                        if contracts > 0:
+                            trades_taken += 1
+                            slip_mult = (1 + self.slippage_pct) if action == "long" else (1 - self.slippage_pct)
                             position = {
-                                "side": "long",
-                                "entry_price": entry_price,
+                                "side": action,
+                                "entry_price": price * slip_mult,
                                 "stop_loss": sl,
                                 "take_profit": tp,
                                 "contracts": contracts,
                                 "entry_time": timestamp,
-                            }
-                        elif action == "short":
-                            sl_dist = sl - price
-                            tp_dist = price - tp
-                            sl = price + sl_dist
-                            tp = price - tp_dist
-                            entry_price = price * (1 - self.slippage_pct)
-                            position = {
-                                "side": "short",
-                                "entry_price": entry_price,
-                                "stop_loss": sl,
-                                "take_profit": tp,
-                                "contracts": contracts,
-                                "entry_time": timestamp,
+                                "setup_type": smc_sig.setup_type if smc_sig else "SMC",
                             }
 
             equity_curve.append(equity)
