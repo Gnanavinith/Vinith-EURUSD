@@ -253,6 +253,8 @@ def test_api_phase1_routes():
     status = tc.get("/status").json()
     assert status["execution_enabled"] is False
     assert "wallet_balances" not in status
+    assert status["account_balance"]["amount"] == 1000.0
+    assert status["account_balance"]["currency"] == "INR"
 
     assert tc.get("/").status_code == 200
     assert tc.head("/").status_code == 200

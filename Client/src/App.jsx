@@ -324,13 +324,31 @@ export default function App() {
             <div className="flex items-center justify-between">
               <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Current Amount</div>
               {status?.account_balance?.source !== 'delta_live' && !editingBal && (
-                <button
-                  type="button"
-                  onClick={() => { setBalDraft(manualBal || String(status?.account_balance?.inr || '')); setEditingBal(true) }}
-                  className="font-mono text-[10px] underline text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
-                >
-                  Edit
-                </button>
+                <div className="flex items-center gap-2">
+                  {manualBal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try { localStorage.removeItem('cta_manual_balance_inr') } catch {}
+                        setManualBal('')
+                      }}
+                      className="font-mono text-[10px] underline text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const envAmt = status?.account_balance?.amount ?? status?.account_balance?.inr ?? ''
+                      setBalDraft(manualBal || String(envAmt))
+                      setEditingBal(true)
+                    }}
+                    className="font-mono text-[10px] underline text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                </div>
               )}
             </div>
             {status?.account_balance?.source === 'delta_live' ? (
@@ -353,7 +371,7 @@ export default function App() {
                 <input
                   value={balDraft}
                   onChange={(e) => setBalDraft(e.target.value)}
-                  placeholder="INR e.g. 29.46"
+                  placeholder="Amount e.g. 1000"
                   className="w-full border border-[var(--line)] px-2 py-1 font-mono text-xs"
                 />
                 <button type="submit" className="bg-[var(--ink)] text-white font-mono text-[10px] px-2 py-1 cursor-pointer">Save</button>
@@ -361,10 +379,14 @@ export default function App() {
             ) : (
               <>
                 <div className="font-display text-2xl mt-1">
-                  {manualBal ? `₹${Number(manualBal).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : (status?.account_balance?.usd > 0 ? `$${Number(status.account_balance.usd).toFixed(2)}` : (status?.account_balance?.inr > 0 ? `₹${Number(status.account_balance.inr).toFixed(2)}` : 'Set Amount'))}
+                  {manualBal
+                    ? `${status?.account_balance?.currency === 'USD' ? '$' : '₹'}${Number(manualBal).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                    : status?.account_balance?.amount > 0
+                    ? `${status?.account_balance?.currency === 'USD' ? '$' : '₹'}${Number(status.account_balance.amount).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                    : '₹1,000'}
                 </div>
                 <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
-                  {manualBal || (status?.account_balance?.usd > 0) || (status?.account_balance?.inr > 0) ? 'Tracked Capital (Manual)' : 'Click Edit (Render blocks IN auth)'}
+                  {manualBal ? 'Custom Override' : `Env MANUAL_AMOUNT (${status?.account_balance?.currency || 'INR'})`}
                 </div>
               </>
             )}

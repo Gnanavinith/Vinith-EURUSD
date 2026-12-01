@@ -104,6 +104,8 @@ class AppConfig:
     api_port: int = int(_env_first("PYTHON_ENGINE_PORT", "PORT", default="8000"))
     execution_enabled: bool = _b("EXECUTION_ENABLED", False)  # Hard-block all orders in Phase 1
     show_delta_balance: bool = _b("SHOW_DELTA_BALANCE", False)  # Set true only on Indian IP
+    manual_amount: float = _f("MANUAL_AMOUNT", _f("REFERENCE_BALANCE_INR", 1000.0))
+    manual_amount_currency: str = os.getenv("MANUAL_AMOUNT_CURRENCY", "INR").strip().upper()
     reference_balance_usd: float = _f("REFERENCE_BALANCE_USD", 0.0)
     reference_balance_inr: float = _f("REFERENCE_BALANCE_INR", 0.0)
     paper_mode: bool = _b("PAPER_MODE", True)

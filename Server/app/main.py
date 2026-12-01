@@ -206,10 +206,14 @@ def get_status():
     latest_signal = signal_engine.signal_logger.get_latest_signal()
     stats = signal_engine.signal_logger.compute_stats()
 
+    manual_amt = float(os.getenv("MANUAL_AMOUNT", config.manual_amount))
+    manual_ccy = os.getenv("MANUAL_AMOUNT_CURRENCY", config.manual_amount_currency).strip().upper() or "INR"
     account_balance = {
-        "source": "reference",
-        "usd": config.reference_balance_usd,
-        "inr": config.reference_balance_inr,
+        "source": "env_manual",
+        "amount": manual_amt,
+        "currency": manual_ccy,
+        "usd": manual_amt if manual_ccy == "USD" else config.reference_balance_usd,
+        "inr": manual_amt if manual_ccy == "INR" else config.reference_balance_inr,
     }
     if config.show_delta_balance and config.delta.api_key and config.delta.api_secret:
         try:
@@ -219,10 +223,14 @@ def get_status():
                 None,
             )
             if usd_bal is not None:
+                usd_val = round(float(usd_bal.get("balance", 0.0)), 4)
+                inr_val = round(float(usd_bal.get("balance_inr", 0.0)), 2)
                 account_balance = {
                     "source": "delta_live",
-                    "usd": round(float(usd_bal.get("balance", 0.0)), 4),
-                    "inr": round(float(usd_bal.get("balance_inr", 0.0)), 2),
+                    "amount": usd_val,
+                    "currency": "USD",
+                    "usd": usd_val,
+                    "inr": inr_val,
                 }
         except Exception:
             pass
