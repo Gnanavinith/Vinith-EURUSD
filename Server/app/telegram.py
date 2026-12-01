@@ -61,10 +61,14 @@ class TelegramNotifier:
         Send a message via Telegram Bot API sendMessage endpoint.
         Enforces >= 1s interval between sends and catches all errors safely.
         """
-        if not self.chat_id and self.bot_token:
+        if not self.bot_token:
+            msg = "TELEGRAM_BOT_TOKEN is not set in Environment (.env / Render Environment)."
+            log.debug(msg)
+            return False, msg
+        if not self.chat_id:
             self.detect_chat_id(timeout=timeout)
-        if not self.is_configured():
-            msg = "Telegram chat_id missing: open t.me/btcvinithstrategybot, send /start, then click Test Telegram."
+        if not self.chat_id:
+            msg = "TELEGRAM_CHAT_ID missing: open t.me/btcvinithstrategybot, send /start, or set TELEGRAM_CHAT_ID in Environment."
             log.debug(msg)
             return False, msg
 

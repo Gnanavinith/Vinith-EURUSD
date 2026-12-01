@@ -281,6 +281,8 @@ def get_config():
         },
         "telegram": {
             "configured": telegram_notifier.is_configured(),
+            "has_token": bool(telegram_notifier.bot_token),
+            "has_chat_id": bool(telegram_notifier.chat_id),
         },
         "delta": {
             "env": config.delta.env,
@@ -319,6 +321,8 @@ def test_telegram(message: str = "Complete Trade Auto (Phase 1 Signal-Only): Tel
         "success": success,
         "detail": detail,
         "configured": telegram_notifier.is_configured(),
+        "has_token": bool(telegram_notifier.bot_token),
+        "has_chat_id": bool(telegram_notifier.chat_id),
         "chat_id": telegram_notifier.chat_id,
     }
 
