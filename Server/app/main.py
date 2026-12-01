@@ -206,6 +206,27 @@ def get_status():
     latest_signal = signal_engine.signal_logger.get_latest_signal()
     stats = signal_engine.signal_logger.compute_stats()
 
+    account_balance = {
+        "source": "reference",
+        "usd": config.reference_balance_usd,
+        "inr": config.reference_balance_inr,
+    }
+    if config.show_delta_balance and config.delta.api_key and config.delta.api_secret:
+        try:
+            bals = client.get_wallet_balances()
+            usd_bal = next(
+                (b for b in bals if (b.get("asset_symbol") or b.get("asset") or "").upper() in ("USD", "USDT", "USDC")),
+                None,
+            )
+            if usd_bal is not None:
+                account_balance = {
+                    "source": "delta_live",
+                    "usd": round(float(usd_bal.get("balance", 0.0)), 4),
+                    "inr": round(float(usd_bal.get("balance_inr", 0.0)), 2),
+                }
+        except Exception:
+            pass
+
     return {
         "mode": "SIGNAL_ONLY",
         "execution_enabled": config.execution_enabled,
@@ -218,6 +239,7 @@ def get_status():
         "diagnostic": signal_engine.last_diagnostic,
         "telegram_configured": telegram_notifier.is_configured(),
         "cooldown_until_ts": signal_engine.last_cooldown_until_ts,
+        "account_balance": account_balance,
     }
 
 

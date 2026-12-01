@@ -58,6 +58,13 @@ export default function App() {
   const [testingTg, setTestingTg] = useState(false)
   const [loadingBt, setLoadingBt] = useState(false)
   const [priceHistory, setPriceHistory] = useState([])
+  const [manualBal, setManualBal] = useState(() => {
+    try {
+      return localStorage.getItem('cta_manual_balance_inr') || ''
+    } catch { return '' }
+  })
+  const [editingBal, setEditingBal] = useState(false)
+  const [balDraft, setBalDraft] = useState('')
 
   // backtest table filters
   const [btSide, setBtSide] = useState('all')
@@ -283,8 +290,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Signal & Performance Status Banner */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {/* Top Signal, Balance & Performance Status Banner */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
           <div className="bg-white border border-[var(--line)] p-4">
             <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Active Signal Status</div>
             {activeSignal ? (
@@ -310,6 +317,56 @@ export default function App() {
                   {status?.smc?.reason || 'Awaiting HTF Bias + Sweep + 15m CHoCH/BOS'}
                 </div>
               </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[var(--line)] p-4">
+            <div className="flex items-center justify-between">
+              <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Current Amount</div>
+              {status?.account_balance?.source !== 'delta_live' && !editingBal && (
+                <button
+                  type="button"
+                  onClick={() => { setBalDraft(manualBal || String(status?.account_balance?.inr || '')); setEditingBal(true) }}
+                  className="font-mono text-[10px] underline text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  Edit
+                </button>
+              )}
+            </div>
+            {status?.account_balance?.source === 'delta_live' ? (
+              <>
+                <div className="font-display text-2xl mt-1">${Number(status.account_balance.usd ?? 0).toFixed(4)}</div>
+                <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
+                  ≈ ₹{Number(status.account_balance.inr ?? 0).toFixed(2)} INR · Live Delta
+                </div>
+              </>
+            ) : editingBal ? (
+              <form
+                className="mt-2 flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  try { localStorage.setItem('cta_manual_balance_inr', balDraft.trim()) } catch {}
+                  setManualBal(balDraft.trim())
+                  setEditingBal(false)
+                }}
+              >
+                <input
+                  value={balDraft}
+                  onChange={(e) => setBalDraft(e.target.value)}
+                  placeholder="INR e.g. 29.46"
+                  className="w-full border border-[var(--line)] px-2 py-1 font-mono text-xs"
+                />
+                <button type="submit" className="bg-[var(--ink)] text-white font-mono text-[10px] px-2 py-1 cursor-pointer">Save</button>
+              </form>
+            ) : (
+              <>
+                <div className="font-display text-2xl mt-1">
+                  {manualBal ? `₹${Number(manualBal).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : (status?.account_balance?.usd > 0 ? `$${Number(status.account_balance.usd).toFixed(2)}` : (status?.account_balance?.inr > 0 ? `₹${Number(status.account_balance.inr).toFixed(2)}` : 'Set Amount'))}
+                </div>
+                <div className="font-mono text-[11px] text-[var(--muted)] mt-1">
+                  {manualBal || (status?.account_balance?.usd > 0) || (status?.account_balance?.inr > 0) ? 'Tracked Capital (Manual)' : 'Click Edit (Render blocks IN auth)'}
+                </div>
+              </>
             )}
           </div>
 
