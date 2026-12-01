@@ -283,8 +283,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Signal, Balance & Performance Status Banner */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+        {/* Top Signal & Performance Status Banner */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white border border-[var(--line)] p-4">
             <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Active Signal Status</div>
             {activeSignal ? (
@@ -311,35 +311,6 @@ export default function App() {
                 </div>
               </div>
             )}
-          </div>
-
-          <div className="bg-white border border-[var(--line)] p-4">
-            <div className="font-mono text-[10px] uppercase text-[var(--muted)] tracking-widest">Delta Account Balance</div>
-            <div className="mt-1 space-y-1 max-h-20 overflow-y-auto">
-              {status?.wallet_balances && status.wallet_balances.length > 0 ? (
-                (status.wallet_balances.filter((b) => Number(b.balance || 0) > 0).length > 0
-                  ? status.wallet_balances.filter((b) => Number(b.balance || 0) > 0)
-                  : status.wallet_balances.slice(0, 2)
-                ).map((b, idx) => (
-                  <div key={idx}>
-                    <div className="flex justify-between items-baseline font-display text-lg">
-                      <span className="font-mono text-xs text-[var(--muted)]">{b.asset_symbol || b.asset}</span>
-                      <span>{Number(b.balance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</span>
-                    </div>
-                    {b.balance_inr !== undefined && Number(b.balance || 0) > 0 && (
-                      <div className="font-mono text-[10px] text-[var(--muted)] text-right">
-                        ≈ ₹{Number(b.balance_inr).toFixed(2)} INR
-                      </div>
-                    )}
-                  </div>
-                ))
-              ) : (
-                <div className="font-mono text-xs text-[var(--muted)] mt-2 break-words">
-                  {status?.balance_error ? `Auth error: ${status.balance_error}` : 'Fetching wallet balance…'}
-                </div>
-              )}
-            </div>
-            <div className="font-mono text-[10px] text-[var(--muted)] mt-1">Read-only Delta Wallet</div>
           </div>
 
           <div className="bg-white border border-[var(--line)] p-4">

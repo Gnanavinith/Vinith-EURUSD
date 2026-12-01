@@ -206,14 +206,6 @@ def get_status():
     latest_signal = signal_engine.signal_logger.get_latest_signal()
     stats = signal_engine.signal_logger.compute_stats()
 
-    wallet_balances = []
-    balance_error = None
-    if config.delta.api_key and config.delta.api_secret:
-        try:
-            wallet_balances = client.get_wallet_balances()
-        except Exception as e:
-            balance_error = str(e)
-
     return {
         "mode": "SIGNAL_ONLY",
         "execution_enabled": config.execution_enabled,
@@ -226,8 +218,6 @@ def get_status():
         "diagnostic": signal_engine.last_diagnostic,
         "telegram_configured": telegram_notifier.is_configured(),
         "cooldown_until_ts": signal_engine.last_cooldown_until_ts,
-        "wallet_balances": wallet_balances,
-        "balance_error": balance_error,
     }
 
 

@@ -250,6 +250,10 @@ def test_api_phase1_routes():
         resp = tc.post(route)
         assert resp.status_code == 403, f"Expected 403 on disabled route {route}, got {resp.status_code}"
 
+    status = tc.get("/status").json()
+    assert status["execution_enabled"] is False
+    assert "wallet_balances" not in status
+
     assert tc.get("/").status_code == 200
     assert tc.head("/").status_code == 200
     assert tc.get("/health").status_code == 200
