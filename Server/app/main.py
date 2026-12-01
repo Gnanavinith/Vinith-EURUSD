@@ -14,11 +14,12 @@ if _server_dir not in sys.path:
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.config import config
 from app.delta_client import make_delta_client
@@ -49,6 +50,8 @@ log.info(
 
 _ws_clients: list[WebSocket] = []
 engine_task: asyncio.Task | None = None
+_started_at: float = time.time()
+_last_cycle_at: float | None = None
 
 
 async def _persist_if_signal(cycle_result: dict):
@@ -75,6 +78,8 @@ async def signal_loop():
     while True:
         try:
             cycle_result = signal_engine.run_cycle()
+            global _last_cycle_at
+            _last_cycle_at = time.time()
             log.info("Signal cycle: action=%s reason=%s", cycle_result.get("action"), cycle_result.get("reason", ""))
             await _persist_if_signal(cycle_result)
             await _broadcast({"type": "signal_update", "result": cycle_result})
@@ -164,8 +169,26 @@ def privacy_policy():
     """
 
 
-@app.get("/health")
-def health():
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health():
+    now = time.time()
+    loop_stopped = engine_task is not None and engine_task.done()
+    stale_cycle = (
+        (_last_cycle_at is not None and (now - _last_cycle_at) > 1200)
+        or (engine_task is not None and _last_cycle_at is None and (now - _started_at) > 1200)
+    )
+    if loop_stopped or stale_cycle:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "stalled",
+                "mode": "SIGNAL_ONLY",
+                "execution_enabled": config.execution_enabled,
+                "loop_stopped": loop_stopped,
+                "seconds_since_last_cycle": round(now - (_last_cycle_at or _started_at), 1),
+            },
+        )
     return {
         "status": "ok",
         "mode": "SIGNAL_ONLY",
@@ -173,6 +196,7 @@ def health():
         "env": config.delta.env,
         "symbol": signal_engine.btc_symbol,
         "telegram_configured": telegram_notifier.is_configured(),
+        "seconds_since_last_cycle": round(now - _last_cycle_at, 1) if _last_cycle_at else None,
     }
 
 
