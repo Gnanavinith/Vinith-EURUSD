@@ -28,10 +28,9 @@ function StatusChip({ tone, label, compact }) {
     >
       <span className="relative flex h-2 w-2">
         <span
-          className="absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping motion-reduce:animate-none"
-          style={{ background: color }}
+          className="relative inline-flex h-2 w-2 rounded-full ring-2 ring-current/25"
+          style={{ background: color, color }}
         />
-        <span className="relative inline-flex h-2 w-2 rounded-full" style={{ background: color }} />
       </span>
       {!compact && <span className="whitespace-nowrap">{label}</span>}
     </span>
@@ -93,7 +92,7 @@ export default function Navbar({
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/80 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface)]/70">
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/92 backdrop-blur-sm">
         <div className="max-w-[1280px] mx-auto px-4 h-16 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-3">
           {/* Brand */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -171,7 +170,7 @@ export default function Navbar({
       {/* Floating bottom bar (below md) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed inset-x-3 z-40 bottom-[calc(10px+env(safe-area-inset-bottom))] rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md shadow-[var(--shadow-md)]"
+        className="md:hidden fixed inset-x-3 z-40 bottom-[calc(10px+env(safe-area-inset-bottom))] rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/95 shadow-[var(--shadow-md)]"
       >
         <SegmentedTabs tabs={tabs} activeTab={activeTab} onTab={onTab} stacked />
       </nav>

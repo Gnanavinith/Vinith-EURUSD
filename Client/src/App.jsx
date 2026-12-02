@@ -141,11 +141,15 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => {
-    if (activeTab === 'stats' && !bucketData && !loadingBuckets) {
-      void refreshBuckets()
-    }
-  }, [activeTab, bucketData, loadingBuckets, refreshBuckets])
+  const handleTabChange = useCallback(
+    (tabId) => {
+      setActiveTab(tabId)
+      if (tabId === 'stats' && !bucketData && !loadingBuckets) {
+        void refreshBuckets()
+      }
+    },
+    [bucketData, loadingBuckets, refreshBuckets]
+  )
 
   // Initial fetch, debounced 15s polling + Page Visibility pause
   useEffect(() => {
@@ -351,7 +355,7 @@ export default function App() {
       <Navbar
         tabs={TABS}
         activeTab={activeTab}
-        onTab={setActiveTab}
+        onTab={handleTabChange}
         counts={{ signals: signals.length }}
         priceText={btcPrice > 0 ? money(btcPrice) : '—'}
         signalText={activeSignal ? activeSignal.status : 'Scanning'}
