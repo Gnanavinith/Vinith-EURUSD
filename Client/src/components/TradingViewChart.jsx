@@ -1,4 +1,7 @@
 import { useEffect, useRef, memo, useState } from 'react'
+import Card from './ui/Card.jsx'
+import Badge from './ui/Badge.jsx'
+import { money } from '../utils/formatters.js'
 
 const POPULAR_SYMBOLS = [
   { label: 'BTC/USDT (Binance)', value: 'BINANCE:BTCUSDT' },
@@ -6,14 +9,39 @@ const POPULAR_SYMBOLS = [
   { label: 'BTC/USD (Bitstamp)', value: 'BITSTAMP:BTCUSD' },
 ]
 
-function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
+function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = null, themeMode = 'light' }) {
+  const sentinelRef = useRef(null)
   const containerRef = useRef(null)
   const [selectedSymbol, setSelectedSymbol] = useState(defaultSymbol)
   const [timeframe, setTimeframe] = useState('15')
+  const [inView, setInView] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+
+  // Lazy-load external TradingView widget only when scrolled into view or clicked
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!el || inView) return undefined
+    if (typeof IntersectionObserver === 'undefined') {
+      const id = setTimeout(() => setInView(true), 50)
+      return () => clearTimeout(id)
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting && e.intersectionRatio >= 0.2)) {
+          setInView(true)
+          obs.disconnect()
+        }
+      },
+      { threshold: 0.2 }
+    )
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [inView])
 
   useEffect(() => {
+    if (!inView) return undefined
     const container = containerRef.current
-    if (!container) return
+    if (!container) return undefined
     container.innerHTML = ''
 
     const widgetContainer = document.createElement('div')
@@ -36,7 +64,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
       symbol: selectedSymbol,
       interval: timeframe,
       timezone: 'exchange',
-      theme: 'light',
+      theme: themeMode === 'dark' ? 'dark' : 'light',
       style: '1',
       locale: 'en',
       enable_publishing: false,
@@ -55,34 +83,36 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
     return () => {
       if (container) container.innerHTML = ''
     }
-  }, [selectedSymbol, timeframe])
+  }, [inView, selectedSymbol, timeframe, themeMode])
+
+  const chartHeight = fullscreen ? 'h-[78dvh]' : 'h-[320px] sm:h-[440px] lg:h-[500px]'
 
   return (
-    <div className="bg-white border border-[var(--line)] p-3 sm:p-5 flex flex-col">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--line)]">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 bg-[var(--long)]" />
-            <h2 className="font-display text-base sm:text-lg font-medium">
-              Live Market Structure Chart
+    <Card className={`flex flex-col space-y-3 ${fullscreen ? 'fixed inset-3 z-50 shadow-[var(--shadow-md)]' : ''}`}>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[1.125rem] font-semibold text-[var(--text)]">
+              Market Chart
             </h2>
+            <Badge tone="neutral">Source: TradingView ({selectedSymbol})</Badge>
           </div>
-          <p className="font-mono text-[11px] text-[var(--muted)] mt-0.5">
-            Interactive candlesticks with EMA &amp; RSI overlays
+          <p className="text-[0.75rem] text-[var(--text-muted)]">
+            Delta Exchange India BTCUSD signals mapped over real-time market structure
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <div className="flex items-center border border-[var(--line)] bg-[var(--paper)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
             {['1', '5', '15', '60', 'D'].map((tf) => (
               <button
                 key={tf}
                 type="button"
                 onClick={() => setTimeframe(tf)}
-                className={`px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                className={`min-h-[38px] px-2.5 text-[0.75rem] font-mono font-medium rounded-[6px] cursor-pointer transition-colors ${
                   timeframe === tf
-                    ? 'bg-[var(--ink)] text-white'
-                    : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                    ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
                 {tf === '60' ? '1H' : tf === 'D' ? '1D' : `${tf}m`}
@@ -91,9 +121,10 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
           </div>
 
           <select
+            aria-label="Chart symbol feed"
             value={selectedSymbol}
             onChange={(e) => setSelectedSymbol(e.target.value)}
-            className="bg-white border border-[var(--line)] text-xs px-2 py-1 font-mono text-[var(--ink)]"
+            className="min-h-[44px] rounded-[8px] bg-[var(--surface)] border border-[var(--border)] text-[0.75rem] px-2.5 font-mono text-[var(--text)] cursor-pointer"
           >
             {POPULAR_SYMBOLS.map((s) => (
               <option key={s.value} value={s.value}>
@@ -101,13 +132,49 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={() => setFullscreen((f) => !f)}
+            aria-label={fullscreen ? 'Exit chart fullscreen' : 'Open chart fullscreen'}
+            className="min-h-[44px] px-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] text-[0.75rem] font-medium hover:bg-[var(--border)]/50 cursor-pointer"
+          >
+            {fullscreen ? 'Exit Full' : 'Fullscreen'}
+          </button>
         </div>
       </div>
 
-      <div className="relative w-full h-[380px] sm:h-[460px] md:h-[520px] mt-3">
-        <div ref={containerRef} className="w-full h-full" />
+      {activeSignal && (
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 font-mono text-[0.75rem] tabular-nums">
+          <span className="font-semibold text-[var(--text)]">Signal Overlay Levels:</span>
+          <span className="text-[var(--primary)]">Entry {money(activeSignal.entry_price)}</span>
+          <span className="text-[var(--short-text)]">SL {money(activeSignal.stop_loss)}</span>
+          <span className="text-[var(--long-text)]">TP1 {money(activeSignal.tp1)}</span>
+          <span className="text-[var(--long-text)]">TP2 {money(activeSignal.tp2)}</span>
+        </div>
+      )}
+
+      <div ref={sentinelRef} className={`relative w-full ${chartHeight} rounded-[8px] overflow-hidden border border-[var(--border)] bg-[var(--surface-2)]`}>
+        {inView ? (
+          <div ref={containerRef} className="w-full h-full" />
+        ) : (
+          <div className="w-full h-full grid place-items-center p-6 text-center space-y-2">
+            <div className="space-y-2">
+              <div className="text-[0.875rem] font-medium text-[var(--text)]">
+                Interactive TradingView chart ready (scroll or click to load)
+              </div>
+              <button
+                type="button"
+                onClick={() => setInView(true)}
+                className="min-h-[44px] rounded-[8px] bg-[var(--primary)] text-[var(--primary-fg)] px-4 py-2 text-[0.875rem] font-medium cursor-pointer"
+              >
+                Load Chart Widget
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </Card>
   )
 }
 

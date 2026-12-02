@@ -1,47 +1,41 @@
-@import url('https://fonts.googleapis.com/css2?family=Newsreader:opsz,ital,wght@6..72,0,400;6..72,1,400;6..72,0,500;6..72,1,500&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
 @import "tailwindcss";
-
-:root {
-  --ink: #0E141E;
-  --paper: #EEF0F3;
-  --panel: #FFFFFF;
-  --line: #D6DCE6;
-  --line-strong: #B8C0D1;
-  --muted: #5C6B82;
-  --brass: #B89352;
-  --brass-soft: #FBF6EC;
-  --long: #13785E;
-  --long-bg: #E6F3EE;
-  --short: #B93D2B;
-  --short-bg: #FBECE9;
-  --amber: #A66512;
-  --amber-bg: #FDF5E6;
-}
+@import "./styles/tokens.css";
 
 html {
-  background: var(--paper);
-  color: var(--ink);
+  font-size: 16px;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: clip;
 }
 
 body {
-  font-family: "Inter", system-ui, sans-serif;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
-.font-display {
-  font-family: "Newsreader", Georgia, serif;
+h1, h2, h3, h4 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 .font-mono {
-  font-family: "IBM Plex Mono", monospace;
-}
-
-.grid-line {
-  border-color: var(--line);
+  font-family: var(--font-mono);
 }
 
 *:focus-visible {
-  outline: 2px solid var(--brass);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
@@ -51,5 +45,14 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--line-strong);
+  background: var(--border);
+  border-radius: 9999px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

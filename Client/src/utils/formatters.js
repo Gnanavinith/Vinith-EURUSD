@@ -1,41 +1,64 @@
-export const money = (v, decimals = 2) =>
-  `$${Number(v ?? 0).toLocaleString(undefined, { maximumFractionDigits: decimals })}`
+export const money = (v, decimals = 2) => {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
+  return `$${Number(v).toLocaleString(undefined, { maximumFractionDigits: decimals })}`
+}
 
 export const fmtR = (v) => {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return '-'
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   const n = Number(v)
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`
 }
 
 export const fmtPct = (v, digits = 1) => {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return '-'
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   return `${Number(v).toFixed(digits)}%`
 }
 
-export const fmtTimeUTC = (isoOrTs) => {
-  if (!isoOrTs) return '-'
-  if (typeof isoOrTs === 'number') {
-    return new Date(isoOrTs * 1000).toISOString().slice(0, 16).replace('T', ' ')
-  }
-  return String(isoOrTs).slice(0, 16).replace('T', ' ')
+export const fmtDuration = (secs) => {
+  const s = Math.max(0, Math.round(Number(secs || 0)))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${s % 60}s`
+  const h = Math.floor(m / 60)
+  return `${h}h ${m % 60}m`
 }
 
-export function statusBadgeClass(st) {
+export const fmtTimeUTC = (isoOrTs) => {
+  if (!isoOrTs) return '—'
+  try {
+    const d = typeof isoOrTs === 'number' ? new Date(isoOrTs * 1000) : new Date(isoOrTs)
+    if (Number.isNaN(d.getTime())) return '—'
+    return d.toISOString().slice(0, 16).replace('T', ' ')
+  } catch {
+    return '—'
+  }
+}
+
+export function statusMeta(st) {
   switch (st) {
-    case 'ACTIVE':
-      return 'bg-[var(--long-bg)] text-[var(--long)] border-[var(--long)]/30'
     case 'PENDING_ENTRY':
-      return 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber)]/35'
+      return { tone: 'info', label: 'Pending', glyph: '◷' }
+    case 'ACTIVE':
+      return { tone: 'primary', label: 'Active', glyph: '●' }
     case 'TP1_HIT':
     case 'TP2_HIT':
-      return 'bg-[var(--long-bg)] text-[var(--long)] border-[var(--long)]/30'
+      return { tone: 'long', label: st === 'TP2_HIT' ? 'TP2 Hit' : 'TP1 Hit', glyph: '✓' }
     case 'SL_HIT':
-      return 'bg-[var(--short-bg)] text-[var(--short)] border-[var(--short)]/30'
+      return { tone: 'short', label: 'SL Hit', glyph: '✕' }
     case 'EXPIRED':
+      return { tone: 'muted', label: 'Expired', glyph: '—' }
     case 'INVALIDATED':
+      return { tone: 'muted', label: 'Invalidated', glyph: '—' }
     default:
-      return 'bg-[var(--paper)] text-[var(--muted)] border-[var(--line)]'
+      return { tone: 'muted', label: st || 'Unknown', glyph: '•' }
   }
+}
+
+export function directionMeta(dir) {
+  const up = String(dir || '').toUpperCase()
+  if (up === 'LONG') return { label: '▲ LONG', tone: 'long', textClass: 'text-[var(--long-text)]' }
+  if (up === 'SHORT') return { label: '▼ SHORT', tone: 'short', textClass: 'text-[var(--short-text)]' }
+  return { label: up || '—', tone: 'muted', textClass: 'text-[var(--text-muted)]' }
 }
 
 export function downloadCSV(filename, rows) {
@@ -52,9 +75,4 @@ export function downloadCSV(filename, rows) {
   a.download = filename
   a.click()
   URL.revokeObjectURL(url)
-}
-
-export const tapePnl = (tr) => {
-  const v = tr.pnl ?? tr.net_pnl ?? tr.unrealized_pnl
-  return v === undefined || v === null ? null : Number(v)
 }

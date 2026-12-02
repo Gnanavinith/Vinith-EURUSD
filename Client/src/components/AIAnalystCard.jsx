@@ -1,11 +1,15 @@
 import { useState, useEffect } from 'react'
+import Badge from './ui/Badge.jsx'
+import Card from './ui/Card.jsx'
+import { Skeleton } from './ui/Skeleton.jsx'
 import { getAIAnalysis, generateAIAnalysis } from '../Api.jsx'
 
-export default function AIAnalystCard() {
+export default function AIAnalystCard({ onNotify }) {
   const [analysis, setAnalysis] = useState(null)
+  const [initialLoading, setInitialLoading] = useState(true)
   const [loading, setLoading] = useState(false)
   const [broadcasting, setBroadcasting] = useState(false)
-  const [msgStatus, setMsgStatus] = useState(null)
+  const [errMsg, setErrMsg] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -14,22 +18,25 @@ export default function AIAnalystCard() {
         if (active && res && res.success && res.analysis) setAnalysis(res.analysis)
       })
       .catch(() => null)
+      .finally(() => {
+        if (active) setInitialLoading(false)
+      })
     return () => { active = false }
   }, [])
 
   const handleRefresh = async () => {
     setLoading(true)
-    setMsgStatus(null)
+    setErrMsg(null)
     try {
       const res = await generateAIAnalysis(false)
       if (res && res.success && res.analysis) {
         setAnalysis(res.analysis)
-        setMsgStatus({ ok: true, text: 'AI market assessment refreshed.' })
+        if (onNotify) onNotify({ tone: 'ok', text: 'AI market assessment refreshed.' })
       } else {
-        setMsgStatus({ ok: false, text: `AI analysis error: ${res?.error || 'Unknown error'}` })
+        setErrMsg(res?.error || 'Failed to generate AI analysis')
       }
     } catch (e) {
-      setMsgStatus({ ok: false, text: `Error connecting to AI analyst: ${String(e)}` })
+      setErrMsg(String(e))
     } finally {
       setLoading(false)
     }
@@ -37,24 +44,26 @@ export default function AIAnalystCard() {
 
   const handleSendToTelegram = async () => {
     setBroadcasting(true)
-    setMsgStatus(null)
+    setErrMsg(null)
     try {
       const res = await generateAIAnalysis(true)
       if (res && res.success) {
         if (res.analysis) setAnalysis(res.analysis)
         const tgDetail = res?.dispatch?.details?.telegram
         const isOk = Boolean(res?.dispatch?.telegram)
-        setMsgStatus({
-          ok: isOk,
-          text: isOk
-            ? 'Analysis sent to Telegram successfully.'
-            : `Telegram status: ${tgDetail || 'Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID'}`,
-        })
+        if (onNotify) {
+          onNotify({
+            tone: isOk ? 'ok' : 'warn',
+            text: isOk
+              ? 'AI analysis sent to Telegram.'
+              : `Telegram: ${tgDetail || 'Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID'}`,
+          })
+        }
       } else {
-        setMsgStatus({ ok: false, text: `Dispatch failed: ${res?.error || 'Unknown error'}` })
+        setErrMsg(res?.error || 'Dispatch failed')
       }
     } catch (e) {
-      setMsgStatus({ ok: false, text: `Error dispatching message: ${String(e)}` })
+      setErrMsg(String(e))
     } finally {
       setBroadcasting(false)
     }
@@ -62,28 +71,20 @@ export default function AIAnalystCard() {
 
   const isBull = analysis?.bias?.includes('BULL')
   const isBear = analysis?.bias?.includes('BEAR')
-
-  const badgeClass = isBull
-    ? 'bg-[var(--long-bg)] text-[var(--long)] border-[var(--long)]/35'
-    : isBear
-    ? 'bg-[var(--short-bg)] text-[var(--short)] border-[var(--short)]/35'
-    : 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber)]/35'
+  const biasTone = isBull ? 'long' : isBear ? 'short' : 'warn'
 
   return (
-    <div className="bg-white border border-[var(--line)] p-4 sm:p-5 flex flex-col space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--line)]">
+    <Card className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="w-2 h-2 bg-[var(--brass)] shrink-0" />
-            <h2 className="font-display text-base sm:text-lg font-medium">
-              Google Gemini Market Intelligence
+            <h2 className="text-[1.25rem] font-semibold text-[var(--text)]">
+              Gemini Market Intelligence
             </h2>
-            <span className="font-mono text-[10px] uppercase tracking-wider bg-[var(--paper)] text-[var(--muted)] px-1.5 py-0.5 border border-[var(--line)]">
-              {analysis?.model || 'Advisory Only'}
-            </span>
+            <Badge tone="neutral">{analysis?.model || 'Advisory Only'}</Badge>
           </div>
-          <p className="font-mono text-[11px] text-[var(--muted)] mt-0.5">
-            Quantitative regime commentary &amp; tactical risk stance (never places orders)
+          <p className="text-[0.75rem] text-[var(--text-muted)] mt-0.5">
+            Advisory regime commentary &amp; tactical context (never triggers orders)
           </p>
         </div>
 
@@ -92,90 +93,89 @@ export default function AIAnalystCard() {
             type="button"
             onClick={handleRefresh}
             disabled={loading || broadcasting}
-            className="border border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] font-mono text-[11px] uppercase tracking-wider px-3 py-1.5 hover:bg-white active:translate-y-[1px] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] text-[0.875rem] font-medium px-3.5 py-2 hover:bg-[var(--border)]/50 disabled:opacity-50 cursor-pointer"
           >
-            {loading ? 'Analyzing...' : 'Refresh AI'}
+            {loading ? 'Analyzing…' : 'Refresh AI'}
           </button>
           <button
             type="button"
             onClick={handleSendToTelegram}
             disabled={loading || broadcasting}
-            className="bg-[var(--ink)] text-white font-mono text-[11px] uppercase tracking-wider px-3 py-1.5 hover:bg-black active:translate-y-[1px] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] rounded-[8px] bg-[var(--primary)] text-[var(--primary-fg)] text-[0.875rem] font-medium px-3.5 py-2 hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {broadcasting ? 'Sending...' : 'Send to Telegram'}
+            {broadcasting ? 'Sending…' : 'Send to Telegram'}
           </button>
         </div>
       </div>
 
-      {msgStatus && (
-        <div
-          className={`p-2.5 text-xs font-mono border ${
-            msgStatus.ok
-              ? 'bg-[var(--long-bg)] text-[var(--long)] border-[var(--long)]/35'
-              : 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber)]/35'
-          }`}
-        >
-          {msgStatus.text}
+      {errMsg && (
+        <div className="rounded-[8px] border border-[var(--short)]/35 bg-[var(--short-bg)] text-[var(--short-text)] p-3 text-[0.875rem]">
+          {errMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 font-mono text-xs">
-        <div className="bg-[var(--paper)] p-3 border border-[var(--line)]">
-          <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">AI Stance / Bias</div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <span className={`px-2 py-0.5 border text-xs font-semibold uppercase ${badgeClass}`}>
-              {analysis?.bias || 'PENDING'}
-            </span>
-            <span className="text-[11px] text-[var(--muted)]">({analysis?.confidence || '-'})</span>
+      {initialLoading && !analysis ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Skeleton className="h-16" />
+            <Skeleton className="h-16" />
+            <Skeleton className="h-16" />
+            <Skeleton className="h-16" />
           </div>
+          <Skeleton className="h-20" />
         </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[0.75rem]">
+            <div className="rounded-[8px] bg-[var(--surface-2)] p-3 border border-[var(--border)]">
+              <div className="text-[var(--text-muted)]">AI Stance</div>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <Badge tone={biasTone}>{analysis?.bias || 'PENDING'}</Badge>
+                <span className="font-mono text-[var(--text-muted)]">({analysis?.confidence || '—'})</span>
+              </div>
+            </div>
 
-        <div className="bg-[var(--paper)] p-3 border border-[var(--line)]">
-          <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">Market Regime</div>
-          <div className="font-semibold text-sm mt-1">{analysis?.regime || '-'}</div>
-        </div>
+            <div className="rounded-[8px] bg-[var(--surface-2)] p-3 border border-[var(--border)]">
+              <div className="text-[var(--text-muted)]">Market Regime</div>
+              <div className="font-mono font-semibold text-[0.875rem] mt-1.5 text-[var(--text)]">{analysis?.regime || '—'}</div>
+            </div>
 
-        <div className="bg-[var(--paper)] p-3 border border-[var(--line)]">
-          <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">Key Support</div>
-          <div className="font-semibold text-sm text-[var(--long)] mt-1">{analysis?.key_support || '-'}</div>
-        </div>
+            <div className="rounded-[8px] bg-[var(--surface-2)] p-3 border border-[var(--border)]">
+              <div className="text-[var(--text-muted)]">Key Support</div>
+              <div className="font-mono font-semibold text-[0.875rem] text-[var(--long-text)] mt-1.5 tabular-nums">{analysis?.key_support || '—'}</div>
+            </div>
 
-        <div className="bg-[var(--paper)] p-3 border border-[var(--line)]">
-          <div className="text-[10px] text-[var(--muted)] uppercase tracking-wider">Key Resistance</div>
-          <div className="font-semibold text-sm text-[var(--short)] mt-1">{analysis?.key_resistance || '-'}</div>
-        </div>
-      </div>
-
-      <div className="bg-[var(--paper)] border-l-2 border-[var(--brass)] p-3 sm:p-4 text-xs font-sans">
-        <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)] mb-1">
-          Executive Summary
-        </div>
-        <div className="text-[13px] leading-relaxed font-medium text-[var(--ink)]">
-          {analysis?.summary || 'Click Refresh AI to evaluate the latest 15m structure and macro posture.'}
-        </div>
-      </div>
-
-      {analysis?.insights && analysis.insights.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-            Tactical Observations
+            <div className="rounded-[8px] bg-[var(--surface-2)] p-3 border border-[var(--border)]">
+              <div className="text-[var(--text-muted)]">Key Resistance</div>
+              <div className="font-mono font-semibold text-[0.875rem] text-[var(--short-text)] mt-1.5 tabular-nums">{analysis?.key_resistance || '—'}</div>
+            </div>
           </div>
-          <ul className="space-y-1.5 font-sans text-xs text-[var(--ink)]">
-            {analysis.insights.map((insight, idx) => (
-              <li key={idx} className="flex items-start gap-2 bg-[var(--paper)]/50 border border-[var(--line)] p-2.5">
-                <span className="font-mono text-[var(--brass)] font-bold shrink-0">0{idx + 1}.</span>
-                <span className="leading-snug">{insight}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
-      {analysis?.iso_time && (
-        <div className="text-right font-mono text-[10px] text-[var(--muted)]">
-          Last evaluated: {analysis.iso_time}
-        </div>
+          <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3.5 space-y-1">
+            <div className="text-[0.75rem] font-medium text-[var(--text-muted)]">Executive Summary</div>
+            <div className="text-[0.875rem] leading-relaxed text-[var(--text)]">
+              {analysis?.summary || 'Click Refresh AI to evaluate current BTCUSD structure and risk stance.'}
+            </div>
+          </div>
+
+          {analysis?.insights && analysis.insights.length > 0 && (
+            <ul className="space-y-2 text-[0.875rem] text-[var(--text)]">
+              {analysis.insights.map((insight, idx) => (
+                <li key={idx} className="flex items-start gap-2.5 rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)]/50 p-3">
+                  <span className="font-mono text-[0.75rem] text-[var(--primary)] font-semibold shrink-0 mt-0.5">0{idx + 1}</span>
+                  <span className="leading-snug">{insight}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {analysis?.iso_time && (
+            <div className="text-right font-mono text-[0.75rem] text-[var(--text-muted)]">
+              Evaluated: {analysis.iso_time}
+            </div>
+          )}
+        </>
       )}
-    </div>
+    </Card>
   )
 }
