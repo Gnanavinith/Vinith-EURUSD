@@ -45,10 +45,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
       hide_top_toolbar: false,
       hide_legend: false,
       save_image: true,
-      studies: [
-        'STD;EMA',
-        'STD;RSI',
-      ],
+      studies: ['STD;EMA', 'STD;RSI'],
       support_host: 'https://www.tradingview.com',
     })
 
@@ -65,17 +62,16 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--line)]">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="w-2 h-2 bg-[var(--long)]" />
             <h2 className="font-display text-base sm:text-lg font-medium">
-              TradingView Live Market Chart
+              Live Market Structure Chart
             </h2>
           </div>
           <p className="font-mono text-[11px] text-[var(--muted)] mt-0.5">
-            Real-time BTC candlesticks, technical indicators &amp; multi-timeframe analysis
+            Interactive candlesticks with EMA &amp; RSI overlays
           </p>
         </div>
 
-        {/* Quick controls */}
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
           <div className="flex items-center border border-[var(--line)] bg-[var(--paper)]">
             {['1', '5', '15', '60', 'D'].map((tf) => (
@@ -83,7 +79,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
                 key={tf}
                 type="button"
                 onClick={() => setTimeframe(tf)}
-                className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                   timeframe === tf
                     ? 'bg-[var(--ink)] text-white'
                     : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -108,7 +104,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
         </div>
       </div>
 
-      <div className="relative w-full h-[380px] sm:h-[480px] md:h-[560px] mt-3">
+      <div className="relative w-full h-[380px] sm:h-[460px] md:h-[520px] mt-3">
         <div ref={containerRef} className="w-full h-full" />
       </div>
     </div>
@@ -116,4 +112,3 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT' }) {
 }
 
 export default memo(TradingViewChart)
-

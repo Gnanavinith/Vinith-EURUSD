@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 
 from app.config import config
 from app.delta_client import make_delta_client
-from app.backtest.backtester import Backtester
+from app.backtest import Backtester
 import json
 
 def main():

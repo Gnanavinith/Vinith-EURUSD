@@ -13,12 +13,22 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app.config import AppConfig, DeltaConfig, RiskConfig, StrategyConfig, config
+from app.config import AppConfig, DeltaConfig, RiskConfig, StatsConfig, StrategyConfig, config
+from app.backtest import Backtester, _simulate_active_trade_fast, bootstrap_expectancy_ci, run_placebo_permutation
 from app.delta_client import DeltaAPIError, DeltaClient
 from app.execution import ExecutionEngine
+from app.indicators import rolling_percentile
+from app.regime import detect_regime, detect_regime_series
 from app.risk import RiskManager
-from app.signal_engine import SignalOnlyEngine
+from app.signal_engine import (
+    SignalOnlyEngine,
+    advance_signal_lifecycle,
+    compute_leg_r,
+    compute_partial_exit_r,
+    compute_realized_r,
+)
 from app.signal_logger import SignalLogger
+from app.stats.bucket_stats import BucketStatsTracker, compute_beta_posterior, compute_ev_r
 from app.strategies.smc import (
     SmcStrategy,
     detect_swings,
@@ -163,6 +173,7 @@ def test_smc_bullish_setup_and_telegram_format():
     assert "TP1: 61,300 | TP2: 62,000" in msg
     assert "RR: 1:2.0" in msg
     assert "Reason: SSL sweep + 15m CHoCH + FVG retest" in msg
+    assert "Time:" in msg and "IST" in msg and "UTC" in msg
 
 
 def test_signal_lifecycle_and_stats():
@@ -262,6 +273,242 @@ def test_api_phase1_routes():
     assert tc.head("/health").status_code == 200
     assert tc.get("/signals").status_code == 200
     assert tc.get("/signals/stats").status_code == 200
+    assert tc.get("/stats/buckets").status_code == 200
+
+
+def test_lifecycle_conservative_ordering_and_costs():
+    # 1. Full SL math check (-1R minus entry+SL taker fee & slippage)
+    r_sl = compute_realized_r("LONG", 60000.0, 59500.0, 59500.0, taker_fee_pct=0.0005, slippage_pct=0.0002)
+    assert r_sl < -1.0, f"Expected full SL < -1.0R with fees/slippage, got {r_sl}"
+
+    # 2. TP1 then BE with TP1_FRACTION=0.0 (full hold to BE -> ~0 gross minus costs)
+    g_be0, n_be0 = compute_partial_exit_r(
+        "LONG", 60000.0, 59500.0, 61000.0, 60000.0,
+        tp1_fraction=0.0, entry_fee_pct=0.0005, tp1_exit_fee_pct=0.0005, second_exit_fee_pct=0.0005,
+        entry_slippage_pct=0.0002, tp1_slippage_pct=0.0002, second_slippage_pct=0.0002,
+    )
+    assert g_be0 == 0.0 and n_be0 < 0.0, f"Full BE exit must yield 0 gross & negative net cost, got {g_be0}/{n_be0}"
+
+    # 3. TP1 then BE with TP1_FRACTION=0.5 (50% @ +2R, 50% @ BE -> +1.0R gross minus partial-fill fees)
+    g_be50, n_be50 = compute_partial_exit_r(
+        "LONG", 60000.0, 59500.0, 61000.0, 60000.0,
+        tp1_fraction=0.5, entry_fee_pct=0.0005, tp1_exit_fee_pct=0.0005, second_exit_fee_pct=0.0005,
+        entry_slippage_pct=0.0002, tp1_slippage_pct=0.0002, second_slippage_pct=0.0002,
+    )
+    assert abs(g_be50 - 1.0) < 1e-6 and 0.8 < n_be50 < 1.0, f"Expected +1.0R gross / ~0.85R net, got {g_be50}/{n_be50}"
+
+    # 4. TP1 then TP2 with TP1_FRACTION=0.5 (50% @ +2R, 50% @ +3R -> +2.5R gross minus partial-fill fees)
+    g_tp2, n_tp2 = compute_partial_exit_r(
+        "LONG", 60000.0, 59500.0, 61000.0, 61500.0,
+        tp1_fraction=0.5, entry_fee_pct=0.0005, tp1_exit_fee_pct=0.0005, second_exit_fee_pct=0.0005,
+        entry_slippage_pct=0.0002, tp1_slippage_pct=0.0002, second_slippage_pct=0.0002,
+    )
+    assert abs(g_tp2 - 2.5) < 1e-6 and 2.3 < n_tp2 < 2.5, f"Expected +2.5R gross / ~2.33R net, got {g_tp2}/{n_tp2}"
+
+    # 5. Fee math verification on partial fills matches sum of individual leg fees
+    _, l1 = compute_leg_r("LONG", 60000.0, 59500.0, 61000.0, 0.5, 0.0002, 0.0002, 0.0, 0.0)
+    _, l2 = compute_leg_r("LONG", 60000.0, 59500.0, 61500.0, 0.5, 0.0002, 0.0002, 0.0, 0.0)
+    _, n_lim = compute_partial_exit_r(
+        "LONG", 60000.0, 59500.0, 61000.0, 61500.0,
+        tp1_fraction=0.5, entry_fee_pct=0.0002, tp1_exit_fee_pct=0.0002, second_exit_fee_pct=0.0002,
+        entry_slippage_pct=0.0, tp1_slippage_pct=0.0, second_slippage_pct=0.0,
+    )
+    assert abs((l1 + l2) - n_lim) < 1e-4
+
+    # 6. Both SL and TP2 hit in same ACTIVE candle -> SL must win conservatively
+    sig_active = {
+        "id": "t1", "direction": "LONG", "status": "ACTIVE",
+        "entry_price": 60000.0, "entry_zone": [59900.0, 60100.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    upd, _ = advance_signal_lifecycle(sig_active, bar_high=62000.0, bar_low=59400.0, bar_close=61800.0, now_ts=1900)
+    assert sig_active["status"] == "SL_HIT" and upd["event"] == "SL_HIT"
+
+    # 3. PENDING_ENTRY candle touches zone AND hits SL on same candle -> SL_HIT (never ignores SL)
+    sig_pend = {
+        "id": "t2", "direction": "LONG", "status": "PENDING_ENTRY",
+        "entry_price": 60000.0, "entry_zone": [59950.0, 60050.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    advance_signal_lifecycle(sig_pend, bar_high=60200.0, bar_low=59400.0, bar_close=59600.0, now_ts=1900)
+    assert sig_pend["status"] == "SL_HIT"
+
+    # 4. PENDING_ENTRY candle touches zone AND high >= tp1 (without SL) -> transitions to ACTIVE, does NOT credit TP1 same bar
+    sig_pend2 = {
+        "id": "t3", "direction": "LONG", "status": "PENDING_ENTRY",
+        "entry_price": 60000.0, "entry_zone": [59950.0, 60050.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    upd2, _ = advance_signal_lifecycle(sig_pend2, bar_high=61200.0, bar_low=60000.0, bar_close=61100.0, now_ts=1900)
+    assert sig_pend2["status"] == "ACTIVE" and not sig_pend2["tp1_hit"] and upd2["event"] == "ENTRY_TOUCHED"
+
+    # 5. PENDING_ENTRY max age expiry
+    sig_exp = {
+        "id": "t4", "direction": "LONG", "status": "PENDING_ENTRY",
+        "entry_price": 60000.0, "entry_zone": [59950.0, 60050.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    advance_signal_lifecycle(sig_exp, bar_high=60500.0, bar_low=60200.0, bar_close=60400.0, now_ts=1000 + 48 * 900, expiry_bars=48)
+    assert sig_exp["status"] == "EXPIRED"
+
+    # 6. rolling_percentile & detect_regime_series parity
+    s = pd.Series([float((i * 17) % 53) for i in range(150)])
+    fast_p = rolling_percentile(s, 100).iloc[-1]
+    slow_p = s.iloc[-100:].rank(pct=True).iloc[-1] * 100.0
+    assert abs(fast_p - slow_p) < 1e-6
+
+    df_15m = _make_bullish_15m_smc_df()
+    # Expand to 120 bars so window=100 is active
+    df_big = pd.concat([df_15m, df_15m, df_15m], ignore_index=True)
+    assert detect_regime_series(df_big)[-1] == detect_regime(df_big)
+
+
+def test_bayesian_bucket_stats():
+    from scipy.stats import beta as sp_beta
+
+    # 1. Beta-Binomial posterior and credible interval math (Beta(2, 3) prior)
+    a, b, p_mean, p_low, p_high = compute_beta_posterior(wins=18, non_wins=12, alpha0=2.0, beta0=3.0)
+    assert abs(a - 20.0) < 1e-9 and abs(b - 15.0) < 1e-9
+    assert abs(p_mean - (20.0 / 35.0)) < 1e-9
+    assert abs(p_low - float(sp_beta.ppf(0.05, 20.0, 15.0))) < 1e-9
+    assert abs(p_high - float(sp_beta.ppf(0.95, 20.0, 15.0))) < 1e-9
+    assert p_low < p_mean < p_high
+
+    # 2. EV_R and ev_low_R math
+    ev = compute_ev_r(p_mean, 2.0, 1.0)
+    ev_low = compute_ev_r(p_low, 2.0, 1.0)
+    assert abs(ev - (p_mean * 2.0 - (1.0 - p_mean) * 1.0)) < 1e-9
+    assert ev_low < ev
+
+    # 3. Hierarchical shrinkage, wins/losses/BE counts, <30 flag, persistence & no-lookahead
+    signals = []
+    # 30 FVG_BOS NEW_YORK trades: 20W (+1.8R), 9L (-1.05R), 1 BE (0.0R)
+    for idx in range(30):
+        r = 1.8 if idx < 20 else (0.0 if idx == 20 else -1.05)
+        signals.append({
+            "id": f"s_ny_{idx}", "status": "TP2_HIT" if r > 0 else ("TP1_HIT" if r == 0 else "SL_HIT"),
+            "setup_type": "FVG_BOS", "session": "NEW_YORK", "regime": "TREND", "htf_bias": "bullish",
+            "realized_r": r, "created_ts": 1000 + idx,
+        })
+    # 2 FVG_BOS LONDON trades: 2W (+2.0R) -> tiny sample (<30), must shrink toward FVG_BOS
+    for idx in range(2):
+        signals.append({
+            "id": f"s_ldn_{idx}", "status": "TP2_HIT",
+            "setup_type": "FVG_BOS", "session": "LONDON", "regime": "TREND", "htf_bias": "bullish",
+            "realized_r": 2.0, "created_ts": 2000 + idx,
+        })
+    # 10 OB_CHoCH LONDON trades: 2W (+1.5R), 8L (-1.1R)
+    for idx in range(10):
+        r = 1.5 if idx < 2 else -1.1
+        signals.append({
+            "id": f"s_ob_{idx}", "status": "TP2_HIT" if r > 0 else "SL_HIT",
+            "setup_type": "OB_CHoCH", "session": "LONDON", "regime": "RANGE", "htf_bias": "bearish",
+            "realized_r": r, "created_ts": 3000 + idx,
+        })
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stats_path = os.path.join(tmpdir, "bucket_stats.json")
+        cfg = StatsConfig(beta_prior_alpha=2.0, beta_prior_beta=3.0, shrinkage_strength=10.0, min_bucket_n=30)
+        tracker = BucketStatsTracker(cfg, storage_path=stats_path)
+        buckets = tracker.fit_from_signals(signals, save=True)
+
+        g = buckets["global"]
+        assert g["n"] == 42 and g["wins"] == 24 and g["losses"] == 17 and g["be"] == 1
+        assert g["insufficient_evidence"] is False and g["evidence_flag"] == "OK"
+
+        fvg_ny = buckets["setup_x_session:FVG_BOS|NEW_YORK"]
+        assert fvg_ny["n"] == 30 and fvg_ny["be"] == 1
+        assert fvg_ny["insufficient_evidence"] is False
+
+        fvg_parent = buckets["setup_type:FVG_BOS"]
+        fvg_ldn = buckets["setup_x_session:FVG_BOS|LONDON"]
+        assert fvg_ldn["n"] == 2 and fvg_ldn["insufficient_evidence"] is True
+        assert fvg_ldn["evidence_flag"] == "insufficient evidence"
+        # Tiny 2/2 winner bucket must shrink strongly toward FVG_BOS parent rather than sitting near 100%
+        assert fvg_parent["p_win"] < fvg_ldn["p_win"] < 0.80
+
+        # Persistence + incremental deduplication check
+        reloaded = BucketStatsTracker(cfg, storage_path=stats_path, auto_load=True)
+        assert reloaded.get_buckets()["global"]["n"] == 42
+        # Re-applying existing signal id must be ignored
+        assert reloaded.update_from_signal(signals[0], save=True) is None
+        # Adding one genuinely new closed signal increments cleanly
+        new_sig = {
+            "id": "s_new_1", "status": "SL_HIT",
+            "setup_type": "OB_CHoCH", "session": "LONDON", "regime": "RANGE", "htf_bias": "bearish",
+            "realized_r": -1.08, "created_ts": 4000,
+        }
+        updated = reloaded.update_from_signal(new_sig, save=True)
+        assert updated is not None and updated["global"]["n"] == 43
+
+        # No-lookahead invariance: past slice bucket stats must be identical regardless of future signals
+        past_only = [s for s in signals if s["created_ts"] <= 2010]
+        t_a = BucketStatsTracker(cfg).fit_from_signals(past_only)
+        assert t_a["global"]["n"] == 32
+
+
+def test_placebo_lifecycle_parity():
+    # Verify _simulate_active_trade_fast matches advance_signal_lifecycle identically
+    bars = [
+        (60000, 60200, 59800, 60000),  # bar 0 entry bar
+        (60000, 60500, 59900, 60400),  # bar 1 mid
+        (60400, 61100, 60200, 60900),  # bar 2 hits TP1 = 61000
+        (60900, 61200, 59950, 60100),  # bar 3 drops back to BE = 60000
+    ]
+    highs = [float(b[1]) for b in bars]
+    lows = [float(b[2]) for b in bars]
+
+    sig = {
+        "id": "par1", "direction": "LONG", "status": "ACTIVE",
+        "entry_price": 60000.0, "entry_zone": [59950.0, 60050.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    for j in range(1, len(bars)):
+        o, h, l, c = bars[j]
+        advance_signal_lifecycle(
+            sig, h, l, c, now_ts=1000 + j * 900,
+            tp1_fraction=0.5, taker_fee_pct=0.0005, maker_fee_pct=0.0002,
+            slippage_pct=0.0002, entry_order_type="market",
+        )
+        if sig["status"] in ("TP1_HIT", "TP2_HIT", "SL_HIT"):
+            break
+
+    outcome, net_r, exit_idx = _simulate_active_trade_fast(
+        highs, lows, 0, "LONG", 60000.0, 59500.0, 61000.0, 61500.0,
+        0.5, 0.0005, 0.0002, 0.0002, "market",
+    )
+    assert outcome == sig["outcome"] == "TP1_HIT"
+    assert abs(net_r - float(sig["realized_r"])) < 1e-6
+    assert exit_idx == 3
+
+    # Verify limit fill tick realism: touch at exact entry_price stays PENDING_ENTRY,
+    # whereas trading >= 1 tick ($0.5) through entry_price fills cleanly
+    lim_sig = {
+        "id": "lim1", "direction": "LONG", "status": "PENDING_ENTRY",
+        "entry_price": 60000.0, "entry_zone": [59900.0, 60100.0],
+        "stop_loss": 59500.0, "tp1": 61000.0, "tp2": 61500.0,
+        "created_ts": 1000, "tp1_hit": False,
+    }
+    advance_signal_lifecycle(
+        lim_sig, bar_high=60200.0, bar_low=60000.0, bar_close=60100.0, now_ts=1900,
+        entry_order_type="limit", limit_fill_ticks=1, tick_size=0.5,
+    )
+    assert lim_sig["status"] == "PENDING_ENTRY", "Exact touch must not fill limit when limit_fill_ticks=1"
+
+    advance_signal_lifecycle(
+        lim_sig, bar_high=60200.0, bar_low=59999.5, bar_close=60100.0, now_ts=2800,
+        entry_order_type="limit", limit_fill_ticks=1, tick_size=0.5,
+    )
+    assert lim_sig["status"] == "ACTIVE" and lim_sig["entry_touched_ts"] == 2800
+
+    # Verify bootstrap CI wraps empirical mean
+    ci_lo, ci_hi = bootstrap_expectancy_ci([-1.0, -1.0, 1.5, 2.0, -0.5, 1.2])
+    assert ci_lo < (sum([-1.0, -1.0, 1.5, 2.0, -0.5, 1.2]) / 6) < ci_hi
 
 
 if __name__ == "__main__":
@@ -270,4 +517,7 @@ if __name__ == "__main__":
     test_smc_bullish_setup_and_telegram_format()
     test_signal_lifecycle_and_stats()
     test_api_phase1_routes()
+    test_lifecycle_conservative_ordering_and_costs()
+    test_bayesian_bucket_stats()
+    test_placebo_lifecycle_parity()
     print("✅ ALL PHASE 1 SIGNAL-ONLY SMC TESTS PASSED!")

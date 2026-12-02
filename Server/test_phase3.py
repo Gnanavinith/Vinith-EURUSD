@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logging
 from app.config import config
 from app.delta_client import make_delta_client
-from app.backtest.backtester import Backtester
+from app.backtest import Backtester
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("test_phase3")

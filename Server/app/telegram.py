@@ -2,16 +2,33 @@
 Telegram Bot API Notifier for Phase 1 Signal-Only Mode.
 Rate-limited to at most 1 message per second, timeout-protected, and fail-safe.
 """
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 import threading
 import time
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 import requests
 
 from app.config import config
 
 log = logging.getLogger("telegram")
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _format_datetime(ts: Optional[Any] = None) -> str:
+    """Format timestamp as readable date & time in IST and UTC."""
+    try:
+        dt_utc = (
+            datetime.fromtimestamp(float(ts), tz=timezone.utc)
+            if ts is not None
+            else datetime.now(timezone.utc)
+        )
+    except Exception:
+        dt_utc = datetime.now(timezone.utc)
+    dt_ist = dt_utc.astimezone(_IST)
+    return f"{dt_ist.strftime('%Y-%m-%d %I:%M %p IST')} ({dt_utc.strftime('%H:%M UTC')})"
 
 
 def _fmt_price(value: float) -> str:
@@ -73,9 +90,10 @@ class TelegramNotifier:
             return False, msg
 
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        final_text = text if "Time:" in text else f"{text}\nTime: {_format_datetime()}"
         payload = {
             "chat_id": self.chat_id,
-            "text": text,
+            "text": final_text,
             "disable_web_page_preview": True,
         }
 
@@ -128,7 +146,8 @@ class TelegramNotifier:
             f"TP1: {tp1} | TP2: {tp2}\n"
             f"RR: 1:{rr:.1f}\n"
             f"Reason: {reason}"
-            f"{zone_line}"
+            f"{zone_line}\n"
+            f"Time: {_format_datetime(sig.get('created_ts'))}"
         )
 
     @staticmethod
@@ -147,10 +166,12 @@ class TelegramNotifier:
         realized = sig.get("realized_r")
         r_line = f"\nResult: {realized:+.2f}R" if realized is not None and event in ("TP1_HIT", "TP2_HIT", "SL_HIT") else ""
         detail_line = f"\nDetail: {detail}" if detail else ""
+        event_ts = sig.get("closed_ts") or sig.get("tp1_hit_ts") or sig.get("entry_touched_ts")
         return (
             f"{header}\n"
             f"BTC {direction} | Entry: {_fmt_price(sig.get('entry_price', 0.0))} | SL: {_fmt_price(sig.get('stop_loss', 0.0))}"
             f"{r_line}{detail_line}\n"
+            f"Time: {_format_datetime(event_ts)}\n"
             f"ID: {sig_id}"
         )
 

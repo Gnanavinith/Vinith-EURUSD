@@ -17,14 +17,14 @@ import logging
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.config import config
 from app.delta_client import make_delta_client
 from app.signal_engine import SignalOnlyEngine
-from app.backtest.backtester import Backtester
+from app.backtest import Backtester, compute_cost_diagnostics
 from app.telegram import telegram_notifier
 from app.db import (
     connect_mongo,
@@ -235,6 +235,14 @@ def get_status():
         except Exception:
             pass
 
+    target_sig = active_signal or latest_signal
+    bucket_estimate = None
+    if target_sig and signal_engine.bucket_stats is not None:
+        try:
+            bucket_estimate = signal_engine.bucket_stats.lookup_signal_bucket(target_sig)
+        except Exception:
+            bucket_estimate = None
+
     return {
         "mode": "SIGNAL_ONLY",
         "execution_enabled": config.execution_enabled,
@@ -242,11 +250,13 @@ def get_status():
         "price": signal_engine.last_price,
         "active_signal": active_signal,
         "latest_signal": latest_signal,
+        "bucket_estimate": bucket_estimate,
         "stats": stats,
         "smc": signal_engine.smc_strategy.last_signal.to_dict() if signal_engine.smc_strategy.last_signal else None,
         "diagnostic": signal_engine.last_diagnostic,
         "telegram_configured": telegram_notifier.is_configured(),
         "cooldown_until_ts": signal_engine.last_cooldown_until_ts,
+        "seconds_since_last_cycle": round(time.time() - _last_cycle_at, 1) if _last_cycle_at else None,
         "account_balance": account_balance,
     }
 
@@ -268,6 +278,10 @@ def get_config():
             "bias_timeframes": ["4H", "1H"],
             "entry_timeframe": config.strategy.timeframe,
             "entry_zones": ["FVG", "OB", "IFVG", "BREAKER"],
+            "entry_order_type": config.strategy.entry_order_type,
+            "tick_size": config.strategy.tick_size,
+            "limit_fill_ticks": config.strategy.limit_fill_ticks,
+            "stop_buffer_atr": config.strategy.smc_stop_buffer_atr,
             "sessions_utc": [
                 f"{config.strategy.london_start_utc}-{config.strategy.london_end_utc} (London)",
                 f"{config.strategy.ny_start_utc}-{config.strategy.ny_end_utc} (New York)",
@@ -276,6 +290,12 @@ def get_config():
             "news_filter": config.strategy.smc_news_filter,
             "min_rr_ratio": config.risk.min_rr_ratio,
             "preferred_rr_ratio": config.risk.preferred_rr_ratio,
+            "tp1_fraction": config.risk.tp1_fraction,
+            "risk_per_trade_pct": round(config.risk.risk_per_trade_pct * 100.0, 3),
+            "taker_fee_pct": config.risk.taker_fee_pct,
+            "maker_fee_pct": config.risk.maker_fee_pct,
+            "slippage_pct": config.risk.slippage_pct,
+            "max_cost_r": config.risk.max_cost_r,
             "cooldown_bars": config.strategy.signal_cooldown_bars,
             "expiry_bars": config.strategy.signal_expiry_bars,
         },
@@ -347,17 +367,60 @@ def symbols():
     }]
 
 
+@app.get("/stats/buckets")
+def stats_buckets():
+    """Return hierarchical Bayesian bucket posteriors & credible intervals (read-only)."""
+    if signal_engine.bucket_stats is None:
+        return {"meta": {}, "buckets": {}}
+    data = signal_engine.bucket_stats.to_dict()
+    return {
+        "meta": data.get("meta", {}),
+        "buckets": data.get("buckets", {}),
+    }
+
+
 @app.get("/backtest")
-def run_backtest():
+def run_backtest(
+    entry_order_type: str | None = Query(default=None, pattern="^(market|limit)$"),
+    max_cost_r: float | None = Query(default=None, ge=0.0, le=2.0),
+    timeframe: str | None = Query(default=None, pattern="^(15m|1h)$"),
+    limit: int = Query(default=500, ge=150, le=1500),
+):
     """Run historical SMC walk-forward validation on read-only Delta candles."""
+    from dataclasses import replace
     try:
         btc_id = client.get_btc_product_id()
         btc_symbol = client._btc_symbol
-        df_15m = client.get_candles(symbol=btc_symbol, resolution="15m", limit=500)
-        df_1h = client.get_candles(symbol=btc_symbol, resolution="1h", limit=200)
+        tf = timeframe or config.strategy.timeframe
+        df_1h = client.get_candles(symbol=btc_symbol, resolution="1h", limit=max(240, limit if tf == "1h" else 200))
+        df_primary = df_1h if tf == "1h" else client.get_candles(symbol=btc_symbol, resolution="15m", limit=limit)
 
-        backtester = Backtester(df_15m=df_15m, df_1h=df_1h, initial_equity=10000.0)
+        s_cfg = replace(
+            config.strategy,
+            symbol=btc_symbol,
+            timeframe=tf,
+            entry_order_type=(entry_order_type or config.strategy.entry_order_type),
+        )
+        r_cfg = replace(
+            config.risk,
+            max_cost_r=(config.risk.max_cost_r if max_cost_r is None else float(max_cost_r)),
+        )
+        backtester = Backtester(
+            df_15m=df_primary,
+            df_1h=df_1h,
+            initial_equity=10000.0,
+            strategy_cfg=s_cfg,
+            risk_cfg=r_cfg,
+        )
         results = backtester.run()
+        results["cost_diagnostics"] = compute_cost_diagnostics(
+            results.get("signals") or [],
+            taker_fee_pct=r_cfg.taker_fee_pct,
+            maker_fee_pct=r_cfg.maker_fee_pct,
+            slippage_pct=r_cfg.slippage_pct,
+        )
+        results["entry_order_type"] = s_cfg.entry_order_type
+        results["max_cost_r"] = r_cfg.max_cost_r
         return results
     except Exception as e:
         log.error("Backtest error: %s", e)

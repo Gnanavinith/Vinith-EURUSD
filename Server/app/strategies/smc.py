@@ -525,12 +525,13 @@ def compute_smc_sl_tp(
     atr_val: float,
     min_rr: float = 2.0,
     preferred_rr: float = 3.0,
+    stop_buffer_atr: float = 0.15,
 ) -> Optional[Tuple[float, float, float, float, float]]:
     """
     Compute Stop Loss (beyond sweep wick / OB), TP1 (minimum 1:2 RR), and TP2 (next opposite
     liquidity pool beyond TP1, or preferred 1:3 RR). Returns (sl, tp1, tp2, rr1, rr2).
     """
-    buffer = max(atr_val * 0.15, entry_price * 0.0005)
+    buffer = max(atr_val * stop_buffer_atr, entry_price * 0.0005)
     if direction == "long":
         stop_loss = min(sweep.wick_price, zone.bottom) - buffer
         risk_dist = entry_price - stop_loss
@@ -692,7 +693,8 @@ class SmcStrategy(BaseStrategy):
             self.last_signal = sig
             return sig
 
-        touched_zone = find_retracement_entry(df_15m, zones)
+        is_limit_mode = self.s_cfg.entry_order_type == "limit"
+        touched_zone = None if is_limit_mode else find_retracement_entry(df_15m, zones)
         if touched_zone is not None:
             active_zone = touched_zone
             entry_touched = True
@@ -723,6 +725,7 @@ class SmcStrategy(BaseStrategy):
             atr_val=atr_val,
             min_rr=self.r_cfg.min_rr_ratio,
             preferred_rr=self.r_cfg.preferred_rr_ratio,
+            stop_buffer_atr=self.s_cfg.smc_stop_buffer_atr,
         )
         if sl_tp is None:
             sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason="Invalid SL/TP geometry")
@@ -741,16 +744,39 @@ class SmcStrategy(BaseStrategy):
             self.last_signal = sig
             return sig
 
+        setup_type = f"{active_zone.kind}_{shift.kind}"
+        if self.s_cfg.smc_allowed_setups:
+            allowed_setups = {s.strip() for s in self.s_cfg.smc_allowed_setups.split(",") if s.strip()}
+            if setup_type not in allowed_setups:
+                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"Setup {setup_type} filtered out")
+                self.last_signal = sig
+                return sig
+
+        if self.s_cfg.smc_allowed_sessions:
+            allowed_sess = {s.strip().upper() for s in self.s_cfg.smc_allowed_sessions.split(",") if s.strip()}
+            if session_name.upper() not in allowed_sess:
+                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"Session {session_name} filtered out")
+                self.last_signal = sig
+                return sig
+
+        if self.s_cfg.smc_blocked_hours_utc and curr_ts is not None:
+            dt_now = _to_utc_datetime(curr_ts)
+            blocked_hours = {int(h.strip()) for h in self.s_cfg.smc_blocked_hours_utc.split(",") if h.strip().isdigit()}
+            if dt_now is not None and dt_now.hour in blocked_hours:
+                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"UTC hour {dt_now.hour} blocked")
+                self.last_signal = sig
+                return sig
+
         raw_score = 0.70 if active_zone.is_secondary else 0.85
         score = raw_score if shift.direction == "long" else -raw_score
-        retest_note = "retest" if entry_touched else "zone pending"
+        retest_note = "limit midpoint" if is_limit_mode else ("retest" if entry_touched else "zone pending")
         reason_str = f"{target_sweep_side} sweep + 15m {shift.kind} + {active_zone.kind} {retest_note}"
 
         sig = SmcSignal(
             action=shift.direction,
             score=score,
             htf_bias=htf_bias,
-            setup_type=f"{active_zone.kind}_{shift.kind}",
+            setup_type=setup_type,
             entry_price=round(entry_price, 2),
             entry_zone=[round(active_zone.bottom, 2), round(active_zone.top, 2)],
             entry_touched=entry_touched,

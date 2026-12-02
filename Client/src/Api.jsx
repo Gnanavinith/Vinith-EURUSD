@@ -10,9 +10,6 @@ const BASE =
 
 export const API = BASE.replace(/\/$/, '')
 
-/**
- * Returns the WebSocket URL for live signal updates.
- */
 export function wsURL() {
   const u = new URL(API)
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -21,9 +18,6 @@ export function wsURL() {
   return u.toString()
 }
 
-/**
- * Generic JSON fetch helper with detailed error reporting.
- */
 export async function fetchJSON(path, options = {}) {
   const r = await fetch(`${API}${path}`, options)
   if (!r.ok) {
@@ -32,15 +26,14 @@ export async function fetchJSON(path, options = {}) {
       const data = await r.json()
       if (data?.detail) errMsg = data.detail
       else if (data?.error) errMsg = typeof data.error === 'string' ? data.error : JSON.stringify(data.error)
-    } catch {}
+    } catch {
+      // ignore non-JSON body
+    }
     throw new Error(errMsg)
   }
   return r.json()
 }
 
-/**
- * Generic POST request helper.
- */
 export async function postJSON(path, body = null) {
   const headers = {}
   let bodyStr
@@ -64,14 +57,24 @@ export const getConfig = () => fetchJSON('/config')
 export const getSymbols = () => fetchJSON('/symbols')
 export const getSignals = (limit = 100) => fetchJSON(`/signals?limit=${limit}`)
 export const getSignalStats = () => fetchJSON('/signals/stats')
+export const getBucketStats = () => fetchJSON('/stats/buckets')
+export const getLastDecision = () => fetchJSON('/debug/last-decision')
 export const scanSignals = () => postJSON('/signals/scan')
 export const testTelegram = (msg) =>
   postJSON(`/test-telegram${msg ? `?message=${encodeURIComponent(msg)}` : ''}`)
 
-// Backtesting (Historical SMC Validation)
-export const runBacktest = () => fetchJSON('/backtest')
+export const runBacktest = (params = {}) => {
+  const qs = new URLSearchParams()
+  if (params.entry_order_type) qs.set('entry_order_type', params.entry_order_type)
+  if (params.max_cost_r !== undefined && params.max_cost_r !== null && params.max_cost_r !== '') {
+    qs.set('max_cost_r', String(params.max_cost_r))
+  }
+  if (params.timeframe) qs.set('timeframe', params.timeframe)
+  if (params.limit) qs.set('limit', String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return fetchJSON(`/backtest${suffix}`)
+}
 
-// AI Market Analyst (Google Gemini)
 export const getAIAnalysis = () => fetchJSON('/ai-analysis')
 export const generateAIAnalysis = (sendNotifications = false) =>
   postJSON(`/ai-analysis/generate?send_notifications=${Boolean(sendNotifications)}`)
@@ -86,6 +89,8 @@ const api = {
   getSymbols,
   getSignals,
   getSignalStats,
+  getBucketStats,
+  getLastDecision,
   scanSignals,
   testTelegram,
   runBacktest,

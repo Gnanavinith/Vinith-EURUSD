@@ -14,7 +14,7 @@ from app.indicators import ema, atr, rsi, adx, bollinger_bands
 from app.regime import detect_regime, MarketRegime
 from app.risk import RiskManager, RiskConfig
 from app.liquidity import LiquidityCalculator
-from app.backtest.backtester import Backtester
+from app.backtest import Backtester
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("test_all")

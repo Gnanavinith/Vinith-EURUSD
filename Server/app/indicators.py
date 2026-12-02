@@ -113,8 +113,28 @@ def supertrend(df: pd.DataFrame, period: int = 10, multiplier: float = 3.0) -> t
 
 
 def rolling_percentile(series: pd.Series, window: int = 100) -> pd.Series:
-    """Calculates the rolling percentile rank of the current value in the window."""
-    return series.rolling(window=window).apply(lambda x: pd.Series(x).rank(pct=True).iloc[-1] * 100, raw=False).fillna(50)
+    """Calculates the rolling percentile rank (0-100) of the current value in the window."""
+    n = len(series)
+    if n < window or window <= 0:
+        return pd.Series(50.0, index=series.index)
+
+    arr = series.to_numpy(dtype=float, copy=False)
+    out = np.full(n, 50.0, dtype=float)
+    windows = np.lib.stride_tricks.sliding_window_view(arr, window)
+    last_vals = windows[:, -1][:, None]
+    # Matches pandas Series.rank(pct=True) * 100 (average tie-breaking)
+    valid = ~np.isnan(windows)
+    counts = valid.sum(axis=1)
+    less = (windows < last_vals).sum(axis=1)
+    equal = (windows == last_vals).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pct = np.where(
+            (~np.isnan(last_vals[:, 0])) & (counts > 0),
+            (less + 0.5 * (equal + 1.0)) / counts * 100.0,
+            50.0,
+        )
+    out[window - 1 :] = pct
+    return pd.Series(out, index=series.index)
 
 
 def ema_slope_pct(series: pd.Series, length: int, lookback: int = 3) -> float:
