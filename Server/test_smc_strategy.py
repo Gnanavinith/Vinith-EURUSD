@@ -28,7 +28,12 @@ from app.signal_engine import (
     compute_realized_r,
 )
 from app.signal_logger import SignalLogger
-from app.stats.bucket_stats import BucketStatsTracker, compute_beta_posterior, compute_ev_r
+from app.stats.bucket_stats import (
+    BucketStatsTracker,
+    _beta_ppf_fallback,
+    compute_beta_posterior,
+    compute_ev_r,
+)
 from app.strategies.smc import (
     SmcStrategy,
     detect_swings,
@@ -376,6 +381,9 @@ def test_bayesian_bucket_stats():
     assert abs(p_mean - (20.0 / 35.0)) < 1e-9
     assert abs(p_low - float(sp_beta.ppf(0.05, 20.0, 15.0))) < 1e-9
     assert abs(p_high - float(sp_beta.ppf(0.95, 20.0, 15.0))) < 1e-9
+    assert abs(_beta_ppf_fallback(0.05, 20.0, 15.0) - p_low) < 1e-8
+    assert abs(_beta_ppf_fallback(0.95, 20.0, 15.0) - p_high) < 1e-8
+    assert abs(_beta_ppf_fallback(0.50, 2.0, 3.0) - float(sp_beta.ppf(0.50, 2.0, 3.0))) < 1e-8
     assert p_low < p_mean < p_high
 
     # 2. EV_R and ev_low_R math

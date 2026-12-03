@@ -9,11 +9,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from scipy.stats import beta as beta_dist
+try:
+    from scipy.stats import beta as _scipy_beta_dist
+except ImportError:  # pragma: no cover - fallback active when scipy is absent
+    _scipy_beta_dist = None
 
 from app.config import StatsConfig, config
 
@@ -21,6 +25,75 @@ log = logging.getLogger("stats.bucket_stats")
 
 RESOLVED_OUTCOMES = ("TP1_HIT", "TP2_HIT", "SL_HIT")
 EXPIRED_OUTCOMES = ("EXPIRED", "INVALIDATED")
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Evaluates continued fraction for incomplete beta function (Numerical Recipes Lentz method)."""
+    max_iter = 200
+    eps = 3e-14
+    fpmin = 1e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+    return h
+
+
+def _beta_cdf(x: float, a: float, b: float) -> float:
+    """Regularized incomplete beta function I_x(a, b) in pure Python."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x)
+    bt = math.exp(log_bt)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return bt * _betacf(a, b, x) / a
+    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+
+
+def _beta_ppf_fallback(q: float, a: float, b: float) -> float:
+    """Pure-Python Beta quantile fallback via bisection on regularized incomplete beta."""
+    if q <= 0.0:
+        return 0.0
+    if q >= 1.0:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(64):
+        mid = 0.5 * (lo + hi)
+        if _beta_cdf(mid, a, b) < q:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 def compute_beta_posterior(
@@ -39,8 +112,12 @@ def compute_beta_posterior(
     beta_post = max(1e-6, float(beta0) + max(0.0, float(non_wins)))
     total = alpha_post + beta_post
     p_mean = alpha_post / total
-    p_low = float(beta_dist.ppf(lower_q, alpha_post, beta_post))
-    p_high = float(beta_dist.ppf(upper_q, alpha_post, beta_post))
+    if _scipy_beta_dist is not None:
+        p_low = float(_scipy_beta_dist.ppf(lower_q, alpha_post, beta_post))
+        p_high = float(_scipy_beta_dist.ppf(upper_q, alpha_post, beta_post))
+    else:
+        p_low = _beta_ppf_fallback(lower_q, alpha_post, beta_post)
+        p_high = _beta_ppf_fallback(upper_q, alpha_post, beta_post)
     return alpha_post, beta_post, p_mean, p_low, p_high
 
 
