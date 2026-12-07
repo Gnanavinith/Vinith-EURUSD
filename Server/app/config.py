@@ -111,6 +111,10 @@ class StrategyConfig:
 class TelegramConfig:
     bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    subscribers_file: str = os.getenv(
+        "TELEGRAM_SUBSCRIBERS_FILE",
+        str(Path(__file__).resolve().parent.parent / "data" / "telegram_subscribers.json"),
+    )
 
 
 @dataclass
@@ -144,6 +148,10 @@ class AppConfig:
     paper_mode: bool = _b("PAPER_MODE", True)
     mongodb_uri: str = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
     mongodb_db_name: str = os.getenv("MONGODB_DB_NAME", "complete_trade_auto")
+    mongodb_signals_collection: str = os.getenv("MONGODB_SIGNALS_COLLECTION", "signals")
+    mongodb_trades_collection: str = os.getenv("MONGODB_TRADES_COLLECTION", "trades")
+    mongodb_equity_collection: str = os.getenv("MONGODB_EQUITY_COLLECTION", "equity_logs")
+    mongodb_subscribers_collection: str = os.getenv("MONGODB_SUBSCRIBERS_COLLECTION", "btc_telegram_subscribers")
     signals_log_file: str = os.getenv(
         "SIGNALS_LOG_FILE",
         str(Path(__file__).resolve().parent.parent / "data" / "signals.json"),
