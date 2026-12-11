@@ -314,7 +314,7 @@ async def health():
     }
 
 
-@app.get("/status")
+@app.api_route("/status", methods=["GET", "HEAD"])
 def get_status():
     active_signal = signal_engine.signal_logger.get_active_signal()
     latest_signal = signal_engine.signal_logger.get_latest_signal()

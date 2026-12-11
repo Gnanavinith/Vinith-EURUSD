@@ -153,9 +153,12 @@ def test_fastapi_endpoints_and_phase1_safety():
     assert r_health.status_code == 200
     assert r_health.json()["execution_enabled"] is False
     assert client.head("/health").status_code == 200
+    assert client.get("/").status_code == 200
+    assert client.head("/").status_code == 200
 
     r_status = client.get("/status")
     assert r_status.status_code == 200
+    assert client.head("/status").status_code == 200
     st = r_status.json()
     assert "credits_used_today" in st
     assert "active_signal" in st
