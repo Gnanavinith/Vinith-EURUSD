@@ -1,8 +1,10 @@
 """
-Signal Logger & Performance Stats Calculator.
-Persists every SMC signal and its outcome (TP1_HIT, TP2_HIT, SL_HIT, EXPIRED, INVALIDATED)
-to a local JSON file (and MongoDB when connected) so performance can be audited in Phase 1.
+EUR/USD Signal Logger & Performance Stats Calculator.
+Persists every signal and its outcome (tp1, tp2, sl, expired, invalidated)
+to a local JSON file (and MongoDB `eurusd_signals` when connected).
 """
+from __future__ import annotations
+
 import json
 import logging
 import threading
@@ -12,6 +14,10 @@ from typing import Any, Dict, List, Optional
 from app.config import config
 
 log = logging.getLogger("signal_logger")
+
+ACTIVE_STATUSES = ("pending", "active")
+RESOLVED_STATUSES = ("tp1", "tp2", "sl")
+CLOSED_SKIP_STATUSES = ("expired", "invalidated")
 
 
 class SignalLogger:
@@ -55,10 +61,10 @@ class SignalLogger:
             self._flush()
 
     def get_active_signal(self) -> Optional[Dict[str, Any]]:
-        """Return the active (PENDING_ENTRY or ACTIVE) signal if one exists."""
+        """Return the active (`pending` or `active`) signal if one exists."""
         with self._lock:
             for s in self._signals:
-                if s.get("status") in ("PENDING_ENTRY", "ACTIVE"):
+                if str(s.get("status", "")).lower() in ACTIVE_STATUSES:
                     return dict(s)
         return None
 
@@ -66,20 +72,43 @@ class SignalLogger:
         with self._lock:
             return dict(self._signals[0]) if self._signals else None
 
-    def list_signals(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def list_signals(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        status: Optional[str] = None,
+        strategy: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         with self._lock:
-            return [dict(s) for s in self._signals[:limit]]
+            rows = self._signals
+            if status:
+                st_low = status.lower()
+                rows = [s for s in rows if str(s.get("status", "")).lower() == st_low]
+            if strategy:
+                strat_low = strategy.lower()
+                rows = [s for s in rows if str(s.get("strategy", "")).lower() == strat_low]
+            return [dict(s) for s in rows[max(0, offset) : max(0, offset) + limit]]
+
+    def count_signals(self, status: Optional[str] = None, strategy: Optional[str] = None) -> int:
+        with self._lock:
+            rows = self._signals
+            if status:
+                st_low = status.lower()
+                rows = [s for s in rows if str(s.get("status", "")).lower() == st_low]
+            if strategy:
+                strat_low = strategy.lower()
+                rows = [s for s in rows if str(s.get("strategy", "")).lower() == strat_low]
+            return len(rows)
 
     def compute_stats(self) -> Dict[str, Any]:
-        """Compute Phase 1 win rate, average RR, net R, and max drawdown (in R)."""
+        """Compute Phase 1 win rate, average RR, net R, total pips, profit factor, and max drawdown (in R)."""
         with self._lock:
             all_sigs = [dict(s) for s in self._signals]
 
         total = len(all_sigs)
-        active = [s for s in all_sigs if s.get("status") in ("PENDING_ENTRY", "ACTIVE")]
-        closed_outcomes = ("TP1_HIT", "TP2_HIT", "SL_HIT")
-        resolved_trades = [s for s in all_sigs if s.get("status") in closed_outcomes]
-        expired = [s for s in all_sigs if s.get("status") in ("EXPIRED", "INVALIDATED")]
+        active = [s for s in all_sigs if str(s.get("status", "")).lower() in ACTIVE_STATUSES]
+        resolved_trades = [s for s in all_sigs if str(s.get("status", "")).lower() in RESOLVED_STATUSES]
+        expired = [s for s in all_sigs if str(s.get("status", "")).lower() in CLOSED_SKIP_STATUSES]
 
         wins = [s for s in resolved_trades if float(s.get("realized_r") or 0.0) > 0]
         losses = [s for s in resolved_trades if float(s.get("realized_r") or 0.0) <= 0]
@@ -91,12 +120,16 @@ class SignalLogger:
             else 0.0
         )
         avg_planned_rr = (
-            sum(float(s.get("rr_ratio") or 0.0) for s in all_sigs) / total
+            sum(float(s.get("rr") or s.get("rr_ratio") or 0.0) for s in all_sigs) / total
             if total
             else 0.0
         )
+        total_pips = sum(float(s.get("realized_pips") or 0.0) for s in resolved_trades)
 
-        # Chronological R-curve for max drawdown calculation
+        gross_win_r = sum(float(s.get("realized_r") or 0.0) for s in wins)
+        gross_loss_r = abs(sum(float(s.get("realized_r") or 0.0) for s in losses))
+        profit_factor = round(gross_win_r / gross_loss_r, 2) if gross_loss_r > 0 else (round(gross_win_r, 2) if gross_win_r > 0 else 0.0)
+
         chronological = sorted(resolved_trades, key=lambda s: s.get("closed_ts") or s.get("created_ts") or 0)
         cum_r = 0.0
         peak_r = 0.0
@@ -109,6 +142,22 @@ class SignalLogger:
             if dd > max_dd_r:
                 max_dd_r = dd
 
+        by_strategy: Dict[str, Dict[str, Any]] = {}
+        for s in all_sigs:
+            k = str(s.get("strategy") or "Unknown")
+            bucket = by_strategy.setdefault(k, {"signals": 0, "resolved": 0, "wins": 0, "losses": 0, "net_r": 0.0, "pips": 0.0})
+            bucket["signals"] += 1
+            if str(s.get("status", "")).lower() in RESOLVED_STATUSES:
+                r_val = float(s.get("realized_r") or 0.0)
+                p_val = float(s.get("realized_pips") or 0.0)
+                bucket["resolved"] += 1
+                bucket["net_r"] = round(bucket["net_r"] + r_val, 4)
+                bucket["pips"] = round(bucket["pips"] + p_val, 1)
+                if r_val > 0:
+                    bucket["wins"] += 1
+                else:
+                    bucket["losses"] += 1
+
         return {
             "total_signals": total,
             "active_count": len(active),
@@ -120,5 +169,8 @@ class SignalLogger:
             "average_rr": round(avg_realized_r, 2),
             "average_planned_rr": round(avg_planned_rr, 2),
             "net_r": round(cum_r, 2),
+            "total_pips": round(total_pips, 1),
+            "profit_factor": profit_factor,
             "max_drawdown_r": round(max_dd_r, 2),
+            "by_strategy": by_strategy,
         }

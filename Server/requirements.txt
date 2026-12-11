@@ -5,7 +5,9 @@ pandas
 numpy
 requests
 python-dotenv
+pyyaml
 pymongo
 motor
 dnspython
 scipy
+tzdata

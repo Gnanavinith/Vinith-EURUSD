@@ -1,21 +1,15 @@
 /**
- * Complete Trade Auto - Phase 1 Signal-Only API Client & Response Normalizers
+ * EUR/USD Signal-Only Forex API Client & Normalizers
  */
 
 const BASE =
   import.meta.env.VITE_API_BASE ||
   (typeof window !== 'undefined' && window.location.hostname === 'localhost'
     ? 'http://localhost:8000'
-    : 'https://complete-trade-auto.onrender.com')
+    : 'https://complete-trade-auto-eurusd-backend.onrender.com')
 
 export const API = BASE.replace(/\/$/, '')
 
-let _loggedIndicatorIssue = false
-
-/**
- * Sanitize indicator reading: ADX/ATR/RSI <= 0 or missing are normalized to null
- * so UI renders "—" + warning instead of misleading 0.0.
- */
 function sanitizeIndicator(val) {
   if (val === null || val === undefined || val === '') return null
   const n = Number(val)
@@ -23,40 +17,12 @@ function sanitizeIndicator(val) {
   return n
 }
 
-/**
- * Normalize /status response so missing or zero indicators are explicit nulls with cause metadata.
- */
 export function normalizeStatusResponse(raw) {
   if (!raw || typeof raw !== 'object') return raw
   const diag = { ...(raw.diagnostic || {}) }
-  const rawAdx = diag.adx ?? raw.smc?.details?.adx
-  const rawAtr = diag.atr ?? raw.smc?.details?.atr
-  const rawRsi = diag.rsi ?? raw.smc?.details?.rsi
-
-  const adx = sanitizeIndicator(rawAdx)
-  const atr = sanitizeIndicator(rawAtr)
-  const rsi = sanitizeIndicator(rawRsi)
-
-  const missingList = []
-  if (adx === null) missingList.push('ADX')
-  if (atr === null) missingList.push('ATR')
-  if (rsi === null && rawRsi !== undefined) missingList.push('RSI')
-
-  let warningCause = null
-  if (missingList.length > 0) {
-    if (!raw.diagnostic || Object.keys(raw.diagnostic).length === 0) {
-      warningCause = 'No signal engine cycle completed yet'
-    } else if (raw.diagnostic.adx === undefined || raw.diagnostic.atr === undefined) {
-      warningCause = 'Backend last_diagnostic omits ADX/ATR outside active-signal tracking'
-    } else {
-      warningCause = `Zero or invalid indicator payload (${missingList.join(', ')})`
-    }
-    if (!_loggedIndicatorIssue) {
-      _loggedIndicatorIssue = true
-      console.warn('[SignalEngine Data Quality]', warningCause, { rawDiagnostic: raw.diagnostic })
-    }
-  }
-
+  const adx = sanitizeIndicator(diag.adx)
+  const atr = sanitizeIndicator(diag.atr)
+  const rsi = sanitizeIndicator(diag.rsi)
   return {
     ...raw,
     diagnostic: {
@@ -64,7 +30,6 @@ export function normalizeStatusResponse(raw) {
       adx,
       atr,
       rsi,
-      indicator_unavailable_reason: warningCause,
     },
   }
 }
@@ -100,18 +65,25 @@ export async function postJSON(path, body = null) {
     headers['Content-Type'] = 'application/json'
     bodyStr = JSON.stringify(body)
   }
-  return fetchJSON(path, {
-    method: 'POST',
-    headers,
-    body: bodyStr,
-  })
+  return fetchJSON(path, { method: 'POST', headers, body: bodyStr })
 }
 
 export const getStatus = async () => normalizeStatusResponse(await fetchJSON('/status'))
 export const getConfig = () => fetchJSON('/config')
 export const getSymbols = () => fetchJSON('/symbols')
-export const getSignals = (limit = 100) => fetchJSON(`/signals?limit=${limit}`)
-export const getSignalStats = () => fetchJSON('/signals/stats')
+export const getSignals = async (limit = 100, page = 1) => {
+  const res = await fetchJSON(`/api/eurusd/signals?page=${page}&limit=${limit}`)
+  return Array.isArray(res?.items) ? res.items : []
+}
+export const getPagedSignals = (page = 1, limit = 50, status = null, strategy = null) => {
+  const qs = new URLSearchParams({ page: String(page), limit: String(limit) })
+  if (status) qs.set('status', status)
+  if (strategy) qs.set('strategy', strategy)
+  return fetchJSON(`/api/eurusd/signals?${qs.toString()}`)
+}
+export const getSignalStats = () => fetchJSON('/api/eurusd/stats')
+export const getCandles = (interval = '15min', limit = 300) =>
+  fetchJSON(`/api/eurusd/candles?interval=${encodeURIComponent(interval)}&limit=${limit}`)
 export const getBucketStats = () => fetchJSON('/stats/buckets')
 export const getLastDecision = () => fetchJSON('/debug/last-decision')
 export const scanSignals = () => postJSON('/signals/scan')
@@ -120,11 +92,13 @@ export const testTelegram = (msg) =>
 
 export const runBacktest = (params = {}) => {
   const qs = new URLSearchParams()
-  if (params.entry_order_type) qs.set('entry_order_type', params.entry_order_type)
-  if (params.max_cost_r !== undefined && params.max_cost_r !== null && params.max_cost_r !== '') {
-    qs.set('max_cost_r', String(params.max_cost_r))
+  if (params.strategy) qs.set('strategy', params.strategy)
+  if (params.spread_pips !== undefined && params.spread_pips !== null && params.spread_pips !== '') {
+    qs.set('spread_pips', String(params.spread_pips))
   }
-  if (params.timeframe) qs.set('timeframe', params.timeframe)
+  if (params.slippage_pips !== undefined && params.slippage_pips !== null && params.slippage_pips !== '') {
+    qs.set('slippage_pips', String(params.slippage_pips))
+  }
   if (params.limit) qs.set('limit', String(params.limit))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return fetchJSON(`/backtest${suffix}`)
@@ -144,7 +118,9 @@ const api = {
   getConfig,
   getSymbols,
   getSignals,
+  getPagedSignals,
   getSignalStats,
+  getCandles,
   getBucketStats,
   getLastDecision,
   scanSignals,

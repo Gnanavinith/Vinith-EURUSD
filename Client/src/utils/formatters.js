@@ -1,3 +1,15 @@
+export const fxPrice = (v, decimals = 5) => {
+  if (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) || Number(v) === 0) return '—'
+  return Number(v).toFixed(decimals)
+}
+
+export const fmtPips = (v, signed = false) => {
+  if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return '—'
+  const n = Number(v)
+  const sign = signed && n > 0 ? '+' : ''
+  return `${sign}${n.toFixed(1)} pips`
+}
+
 export const money = (v, decimals = 2) => {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
   return `$${Number(v).toLocaleString(undefined, { maximumFractionDigits: decimals })}`
@@ -35,19 +47,25 @@ export const fmtTimeUTC = (isoOrTs) => {
 }
 
 export function statusMeta(st) {
-  switch (st) {
-    case 'PENDING_ENTRY':
+  const norm = String(st || '').toLowerCase()
+  switch (norm) {
+    case 'pending':
+    case 'pending_entry':
       return { tone: 'info', label: 'Pending', glyph: '◷' }
-    case 'ACTIVE':
+    case 'active':
       return { tone: 'primary', label: 'Active', glyph: '●' }
-    case 'TP1_HIT':
-    case 'TP2_HIT':
-      return { tone: 'long', label: st === 'TP2_HIT' ? 'TP2 Hit' : 'TP1 Hit', glyph: '✓' }
-    case 'SL_HIT':
+    case 'tp1':
+    case 'tp1_hit':
+      return { tone: 'long', label: 'TP1 Hit', glyph: '✓' }
+    case 'tp2':
+    case 'tp2_hit':
+      return { tone: 'long', label: 'TP2 Hit', glyph: '✓' }
+    case 'sl':
+    case 'sl_hit':
       return { tone: 'short', label: 'SL Hit', glyph: '✕' }
-    case 'EXPIRED':
+    case 'expired':
       return { tone: 'muted', label: 'Expired', glyph: '—' }
-    case 'INVALIDATED':
+    case 'invalidated':
       return { tone: 'muted', label: 'Invalidated', glyph: '—' }
     default:
       return { tone: 'muted', label: st || 'Unknown', glyph: '•' }
@@ -56,8 +74,8 @@ export function statusMeta(st) {
 
 export function directionMeta(dir) {
   const up = String(dir || '').toUpperCase()
-  if (up === 'LONG') return { label: '▲ LONG', tone: 'long', textClass: 'text-[var(--long-text)]' }
-  if (up === 'SHORT') return { label: '▼ SHORT', tone: 'short', textClass: 'text-[var(--short-text)]' }
+  if (up === 'BUY' || up === 'LONG') return { label: '▲ BUY', tone: 'long', textClass: 'text-[var(--long-text)]' }
+  if (up === 'SELL' || up === 'SHORT') return { label: '▼ SELL', tone: 'short', textClass: 'text-[var(--short-text)]' }
   return { label: up || '—', tone: 'muted', textClass: 'text-[var(--text-muted)]' }
 }
 

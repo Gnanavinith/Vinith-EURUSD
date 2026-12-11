@@ -1,15 +1,16 @@
 import { useEffect, useRef, memo, useState } from 'react'
 import Card from './ui/Card.jsx'
 import Badge from './ui/Badge.jsx'
-import { money } from '../utils/formatters.js'
+import { fxPrice } from '../utils/formatters.js'
 
 const POPULAR_SYMBOLS = [
-  { label: 'BTC/USDT (Binance)', value: 'BINANCE:BTCUSDT' },
-  { label: 'BTC/USD (Coinbase)', value: 'COINBASE:BTCUSD' },
-  { label: 'BTC/USD (Bitstamp)', value: 'BITSTAMP:BTCUSD' },
+  { label: 'EUR/USD (FX)', value: 'FX:EURUSD' },
+  { label: 'EUR/USD (OANDA)', value: 'OANDA:EURUSD' },
+  { label: 'EUR/USD (FX_IDC)', value: 'FX_IDC:EURUSD' },
+  { label: 'EUR/USD (Pepperstone)', value: 'PEPPERSTONE:EURUSD' },
 ]
 
-function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = null, themeMode = 'light' }) {
+function TradingViewChart({ defaultSymbol = 'FX:EURUSD', activeSignal = null, themeMode = 'light' }) {
   const sentinelRef = useRef(null)
   const containerRef = useRef(null)
   const [selectedSymbol, setSelectedSymbol] = useState(defaultSymbol)
@@ -17,7 +18,6 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
   const [inView, setInView] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
 
-  // Lazy-load external TradingView widget only when scrolled into view or clicked
   useEffect(() => {
     const el = sentinelRef.current
     if (!el || inView) return undefined
@@ -63,7 +63,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
       autosize: true,
       symbol: selectedSymbol,
       interval: timeframe,
-      timezone: 'exchange',
+      timezone: 'Etc/UTC',
       theme: themeMode === 'dark' ? 'dark' : 'light',
       style: '1',
       locale: 'en',
@@ -93,18 +93,18 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[1.125rem] font-semibold text-[var(--text)]">
-              Market Chart
+              EUR/USD Market Chart
             </h2>
             <Badge tone="neutral">Source: TradingView ({selectedSymbol})</Badge>
           </div>
           <p className="text-[0.75rem] text-[var(--text-muted)]">
-            Delta Exchange India BTCUSD signals mapped over real-time market structure
+            Twelve Data EUR/USD signals mapped over real-time forex market structure
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-0.5">
-            {['1', '5', '15', '60', 'D'].map((tf) => (
+            {['5', '15', '60', '240', 'D'].map((tf) => (
               <button
                 key={tf}
                 type="button"
@@ -115,7 +115,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
-                {tf === '60' ? '1H' : tf === 'D' ? '1D' : `${tf}m`}
+                {tf === '60' ? '1H' : tf === '240' ? '4H' : tf === 'D' ? '1D' : `${tf}m`}
               </button>
             ))}
           </div>
@@ -146,11 +146,11 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
 
       {activeSignal && (
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 font-mono text-[0.75rem] tabular-nums">
-          <span className="font-semibold text-[var(--text)]">Signal Overlay Levels:</span>
-          <span className="text-[var(--primary)]">Entry {money(activeSignal.entry_price)}</span>
-          <span className="text-[var(--short-text)]">SL {money(activeSignal.stop_loss)}</span>
-          <span className="text-[var(--long-text)]">TP1 {money(activeSignal.tp1)}</span>
-          <span className="text-[var(--long-text)]">TP2 {money(activeSignal.tp2)}</span>
+          <span className="font-semibold text-[var(--text)]">Active Signal Levels:</span>
+          <span className="text-[var(--primary)]">Entry {fxPrice(activeSignal.entry ?? activeSignal.entry_price)}</span>
+          <span className="text-[var(--short-text)]">SL {fxPrice(activeSignal.sl ?? activeSignal.stop_loss)} ({Number(activeSignal.sl_pips || 0).toFixed(1)}p)</span>
+          <span className="text-[var(--long-text)]">TP1 {fxPrice(activeSignal.tp1)} ({Number(activeSignal.tp1_pips || 0).toFixed(1)}p)</span>
+          <span className="text-[var(--long-text)]">TP2 {fxPrice(activeSignal.tp2)} ({Number(activeSignal.tp2_pips || 0).toFixed(1)}p)</span>
         </div>
       )}
 
@@ -161,7 +161,7 @@ function TradingViewChart({ defaultSymbol = 'BINANCE:BTCUSDT', activeSignal = nu
           <div className="w-full h-full grid place-items-center p-6 text-center space-y-2">
             <div className="space-y-2">
               <div className="text-[0.875rem] font-medium text-[var(--text)]">
-                Interactive TradingView chart ready (scroll or click to load)
+                Interactive FX:EURUSD TradingView chart ready
               </div>
               <button
                 type="button"

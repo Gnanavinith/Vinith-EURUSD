@@ -98,7 +98,7 @@ export default function Navbar({
           <div className="flex items-center gap-2.5 min-w-0">
             <LogoMark />
             <div className="min-w-0 leading-tight">
-              <div className="hidden lg:block text-[0.9375rem] font-semibold truncate">Complete Trade Auto</div>
+              <div className="hidden lg:block text-[0.9375rem] font-semibold truncate">EUR/USD Signal Engine</div>
               <div className="flex items-center gap-1.5 text-[0.75rem] text-[var(--text-muted)]">
                 <span className="md:hidden font-mono tabular-nums font-semibold text-[var(--text)]">{priceText}</span>
                 <span className="md:hidden">·</span>
@@ -115,7 +115,7 @@ export default function Navbar({
           {/* Right actions */}
           <div className="flex items-center justify-end gap-2" ref={menuRef}>
             <span className="hidden md:inline-flex items-center h-8 rounded-full px-3 bg-[var(--surface-2)] border border-[var(--border)] font-mono tabular-nums text-[0.8125rem] font-semibold">
-              {priceText}
+              EUR/USD {priceText}
             </span>
             <span className="hidden sm:inline-flex"><StatusChip tone={connTone} label={connLabel} /></span>
             <span className="sm:hidden"><StatusChip tone={connTone} label={connLabel} compact /></span>
@@ -146,7 +146,7 @@ export default function Navbar({
               {open && (
                 <div
                   role="menu"
-                  className="absolute right-0 top-12 w-60 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-1.5 z-50"
+                  className="absolute right-0 top-12 w-64 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-1.5 z-50"
                 >
                   <button role="menuitem" type="button" disabled={scanning} onClick={() => { close(); onScan() }} className={`${item} md:hidden`}>
                     {scanning ? 'Scanning…' : 'Scan now'}
@@ -158,7 +158,7 @@ export default function Navbar({
                     Theme: switch to {isDark ? 'light' : 'dark'}
                   </button>
                   <div className="mt-1 border-t border-[var(--border)] px-3 py-2 text-[0.6875rem] font-medium tracking-wide text-[var(--warn-text)]">
-                    SIGNAL ONLY · MANUAL ONLY · EXECUTION LOCKED
+                    PHASE 1 · SIGNAL-ONLY · EXECUTION LOCKED
                   </div>
                 </div>
               )}

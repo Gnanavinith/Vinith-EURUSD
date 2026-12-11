@@ -1,27 +1,31 @@
 """
-Smart Money Concepts (SMC / ICT) Rule-Based Strategy Module for BTC Perpetual (15m Engine).
+Smart Money Concepts (SMC / ICT) Strategy Module for EUR/USD (15m Engine, 4H/1H Bias).
 
-Implements the full Phase 1 rule-based pipeline:
-1. Higher-Timeframe Bias (4H / 1H Market Structure HH/HL/BOS/CHoCH + optional EMA 9/21 filter)
-2. Liquidity Pools (BSL equal/old highs, SSL equal/old lows) & Sweep detection
-3. 15m Structure Shift Confirmation (CHoCH / BOS after sweep)
+Pipeline:
+1. Higher-Timeframe Bias (4H / 1H Market Structure HH/HL/BOS/CHoCH + EMA 9/21)
+2. Liquidity Pools (BSL equal/old highs, SSL equal/old lows within 2 pips) & Sweep detection
+3. 15m Structure Shift Confirmation (CHoCH / BOS after sweep, swing length 5)
 4. Entry Zones (FVG, Order Block, plus secondary IFVG & Breaker Block retracements)
-5. SL beyond sweep/OB, TP1 >= 1:2 RR, TP2 at opposite liquidity pool
-6. Session Windows (configurable UTC, default London 07:00-10:00 & NY 12:30-16:00)
-7. High-Impact News Blackout Filter (NFP + configurable CPI/FOMC windows)
+5. SL beyond sweep wick (+1 pip + spread), TP at opposite liquidity pool (minimum 1:2)
+6. Sessions: London (07:00-16:00 UTC) and New York (12:00-21:00 UTC)
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
-import numbers
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import pandas as pd
 
-from app.config import StrategyConfig, RiskConfig, config as app_config
-from app.indicators import atr, ema
+from app.config import InstrumentConfig, RiskConfig, SmcConfig, StrategyConfig, config as app_config
+from app.indicators.core import PIP_SIZE, apply_spread, atr, ema, pips_to_price, round_price
 from app.regime import MarketRegime
-from app.strategies.base import BaseStrategy
+from app.strategies.base import (
+    BaseStrategy,
+    StrategyCandidate,
+    build_candidate,
+    get_trading_session,
+    is_news_blackout,
+    to_utc_datetime,
+)
 
 Direction = Literal["long", "short"]
 
@@ -80,10 +84,10 @@ class SmcSignal:
     entry_zone: Optional[List[float]] = None
     entry_touched: bool = False
     stop_loss: Optional[float] = None
-    take_profit: Optional[float] = None  # TP1 (>= 1:2 RR)
-    tp2: Optional[float] = None          # TP2 (Opposite liquidity pool)
-    rr_ratio: Optional[float] = None     # TP1 RR
-    rr_tp2: Optional[float] = None       # TP2 RR
+    take_profit: Optional[float] = None
+    tp2: Optional[float] = None
+    rr_ratio: Optional[float] = None
+    rr_tp2: Optional[float] = None
     session: str = "NONE"
     news_blocked: bool = False
     reason: str = ""
@@ -91,85 +95,6 @@ class SmcSignal:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
-
-
-def _to_utc_datetime(ts: Any) -> Optional[datetime]:
-    """Convert Unix seconds/milliseconds (including numpy scalars) or datetime-like value to UTC datetime."""
-    if ts is None or (isinstance(ts, numbers.Real) and pd.isna(ts)):
-        return None
-    try:
-        if isinstance(ts, numbers.Real) and not isinstance(ts, bool):
-            val = float(ts)
-            if val > 1e12:
-                val /= 1000.0
-            return datetime.fromtimestamp(val, tz=timezone.utc)
-        dt = pd.to_datetime(ts, utc=True)
-        return dt.to_pydatetime()
-    except Exception:
-        return None
-
-
-def _hhmm_to_minutes(hhmm: str, default_min: int) -> int:
-    try:
-        parts = hhmm.strip().split(":")
-        return int(parts[0]) * 60 + int(parts[1])
-    except Exception:
-        return default_min
-
-
-def is_in_trading_session(ts: Any, s_cfg: Optional[StrategyConfig] = None) -> Tuple[bool, str]:
-    """
-    Check if a UTC timestamp falls within configured London or New York session windows
-    (defaults: London 07:00-10:00 UTC, New York 12:30-16:00 UTC).
-    """
-    dt = _to_utc_datetime(ts)
-    if dt is None:
-        return True, "NO_TIMESTAMP"
-
-    cfg = s_cfg or app_config.strategy
-    ldn_start = _hhmm_to_minutes(cfg.london_start_utc, 7 * 60)
-    ldn_end = _hhmm_to_minutes(cfg.london_end_utc, 10 * 60)
-    ny_start = _hhmm_to_minutes(cfg.ny_start_utc, 12 * 60 + 30)
-    ny_end = _hhmm_to_minutes(cfg.ny_end_utc, 16 * 60)
-
-    minutes = dt.hour * 60 + dt.minute
-    if ldn_start <= minutes <= ldn_end:
-        return True, "LONDON"
-    if ny_start <= minutes <= ny_end:
-        return True, "NEW_YORK"
-    return False, f"OFF_SESSION({dt.strftime('%H:%M')} UTC)"
-
-
-def is_high_impact_news_window(
-    ts: Any,
-    blackout_windows: str = "",
-    blackout_minutes: int = 45,
-) -> Tuple[bool, str]:
-    """
-    Check if timestamp falls inside a high-impact news blackout (NFP or configured CPI/FOMC).
-    NFP occurs on the first Friday of each month around 13:30 UTC (12:30 UTC during US DST).
-    """
-    dt = _to_utc_datetime(ts)
-    if dt is None:
-        return False, "OK"
-
-    if blackout_windows:
-        for item in blackout_windows.split(","):
-            raw = item.strip()
-            if not raw:
-                continue
-            event_dt = _to_utc_datetime(int(raw)) if raw.isdigit() else _to_utc_datetime(raw)
-            if event_dt is not None:
-                diff_min = abs((dt - event_dt).total_seconds()) / 60.0
-                if diff_min <= blackout_minutes:
-                    return True, f"CONFIGURED_NEWS({event_dt.strftime('%Y-%m-%d %H:%M')} UTC)"
-
-    if dt.weekday() == 4 and 1 <= dt.day <= 7:
-        minutes = dt.hour * 60 + dt.minute
-        if (12 * 60) <= minutes <= (14 * 60 + 30):
-            return True, "NFP_WINDOW"
-
-    return False, "OK"
 
 
 def _resample_1h_to_4h(df_1h: pd.DataFrame) -> Optional[pd.DataFrame]:
@@ -183,20 +108,17 @@ def _resample_1h_to_4h(df_1h: pd.DataFrame) -> Optional[pd.DataFrame]:
     if times.max() > 1e12:
         times = times // 1000
     df["_bucket"] = (times // 14400) * 14400
-    grouped = df.groupby("_bucket", sort=True).agg({
-        "open": "first",
-        "high": "max",
-        "low": "min",
-        "close": "last",
-        "volume": "sum",
-    }).reset_index().rename(columns={"_bucket": "time"})
+    agg_map: Dict[str, str] = {"open": "first", "high": "max", "low": "min", "close": "last"}
+    if "volume" in df.columns:
+        agg_map["volume"] = "sum"
+    grouped = df.groupby("_bucket", sort=True).agg(agg_map).reset_index().rename(columns={"_bucket": "time"})
     return grouped
 
 
-def detect_swings(df: pd.DataFrame, left: int = 2, right: int = 2) -> Tuple[List[SwingPoint], List[SwingPoint]]:
+def detect_swings(df: pd.DataFrame, left: int = 5, right: int = 5) -> Tuple[List[SwingPoint], List[SwingPoint]]:
     """
-    Detect non-repainting confirmed swing highs and swing lows.
-    A pivot at index i is confirmed only once bar i + right exists in df.
+    Detect non-repainting confirmed swing highs and swing lows (default length 5).
+    A pivot at index i is confirmed once bar i + right exists in df.
     """
     highs: List[SwingPoint] = []
     lows: List[SwingPoint] = []
@@ -204,8 +126,8 @@ def detect_swings(df: pd.DataFrame, left: int = 2, right: int = 2) -> Tuple[List
     if n < left + right + 1:
         return highs, lows
 
-    h_vals = df["high"].to_numpy()
-    l_vals = df["low"].to_numpy()
+    h_vals = df["high"].to_numpy(dtype=float)
+    l_vals = df["low"].to_numpy(dtype=float)
     t_vals = df["time"].to_numpy() if "time" in df.columns else [None] * n
 
     for i in range(left, n - right):
@@ -225,12 +147,12 @@ def detect_swings(df: pd.DataFrame, left: int = 2, right: int = 2) -> Tuple[List
 
 def _analyze_structure_bias(
     df: pd.DataFrame,
-    left: int = 2,
-    right: int = 2,
+    left: int = 3,
+    right: int = 3,
     use_ema_filter: bool = True,
 ) -> Tuple[Literal["BULLISH", "BEARISH", "NEUTRAL"], Dict[str, Any]]:
-    """Evaluate HH/HL/BOS/CHoCH market structure + optional EMA 9/21 trend filter."""
-    if df is None or len(df) < 25:
+    """Evaluate HH/HL/BOS/CHoCH market structure (MS1/MS2) + EMA 9/21 trend filter."""
+    if df is None or len(df) < 20:
         return "NEUTRAL", {}
 
     highs, lows = detect_swings(df, left=left, right=right)
@@ -242,10 +164,12 @@ def _analyze_structure_bias(
 
     if len(highs) < 2 or len(lows) < 2:
         if use_ema_filter:
-            bias: Literal["BULLISH", "BEARISH", "NEUTRAL"] = "BULLISH" if ema9 > ema21 else ("BEARISH" if ema9 < ema21 else "NEUTRAL")
+            bias: Literal["BULLISH", "BEARISH", "NEUTRAL"] = (
+                "BULLISH" if ema9 > ema21 else ("BEARISH" if ema9 < ema21 else "NEUTRAL")
+            )
         else:
             bias = "NEUTRAL"
-        return bias, {"ema9": ema9, "ema21": ema21, "swings": "insufficient"}
+        return bias, {"ema9": round_price(ema9), "ema21": round_price(ema21), "swings": "insufficient"}
 
     ms1_high, ms2_high = highs[-2], highs[-1]
     ms1_low, ms2_low = lows[-2], lows[-1]
@@ -270,13 +194,12 @@ def _analyze_structure_bias(
         bias = "NEUTRAL"
 
     return bias, {
-        "ms1_high": ms1_high.price,
-        "ms2_high": ms2_high.price,
-        "ms1_low": ms1_low.price,
-        "ms2_low": ms2_low.price,
-        "ema9": round(ema9, 2),
-        "ema21": round(ema21, 2),
-        "ema_filter": use_ema_filter,
+        "ms1_high": round_price(ms1_high.price),
+        "ms2_high": round_price(ms2_high.price),
+        "ms1_low": round_price(ms1_low.price),
+        "ms2_low": round_price(ms2_low.price),
+        "ema9": round_price(ema9),
+        "ema21": round_price(ema21),
         "bos_bull": bos_bull,
         "bos_bear": bos_bear,
     }
@@ -287,21 +210,21 @@ def determine_htf_bias(
     df_4h: Optional[pd.DataFrame] = None,
     use_ema_filter: bool = True,
 ) -> Tuple[Literal["BULLISH", "BEARISH", "NEUTRAL"], Dict[str, Any]]:
-    """Determine directional bias from 4H and 1H market structure with optional EMA 9/21 filter."""
-    if df_1h is None or len(df_1h) < 25:
+    """Determine directional bias from 4H and 1H market structure."""
+    if df_1h is None or len(df_1h) < 20:
         return "NEUTRAL", {"reason": "Insufficient 1H data"}
 
-    computed_4h = df_4h if df_4h is not None else _resample_1h_to_4h(df_1h)
-    bias_1h, meta_1h = _analyze_structure_bias(df_1h, left=2, right=2, use_ema_filter=use_ema_filter)
+    computed_4h = df_4h if df_4h is not None and not df_4h.empty else _resample_1h_to_4h(df_1h)
+    bias_1h, meta_1h = _analyze_structure_bias(df_1h, left=3, right=3, use_ema_filter=use_ema_filter)
 
-    if computed_4h is not None and len(computed_4h) >= 25:
+    if computed_4h is not None and len(computed_4h) >= 20:
         bias_4h, meta_4h = _analyze_structure_bias(computed_4h, left=2, right=2, use_ema_filter=use_ema_filter)
         if bias_4h != "NEUTRAL" and (bias_1h == bias_4h or bias_1h == "NEUTRAL"):
             final_bias = bias_4h
         elif bias_4h == "NEUTRAL":
             final_bias = bias_1h
         else:
-            final_bias = bias_1h if meta_1h.get("bos_bull") or meta_1h.get("bos_bear") else "NEUTRAL"
+            final_bias = bias_1h if (meta_1h.get("bos_bull") or meta_1h.get("bos_bear")) else "NEUTRAL"
         return final_bias, {"bias_4h": bias_4h, "bias_1h": bias_1h, "meta_4h": meta_4h, "meta_1h": meta_1h}
 
     return bias_1h, {"bias_4h": "UNAVAILABLE", "bias_1h": bias_1h, "meta_1h": meta_1h}
@@ -310,17 +233,19 @@ def determine_htf_bias(
 def find_liquidity_pools(
     highs: List[SwingPoint],
     lows: List[SwingPoint],
-    equal_tol_pct: float = 0.0015,
+    equal_tol_pips: float = 2.0,
+    pip_size: float = PIP_SIZE,
 ) -> Tuple[List[LiquidityPool], List[LiquidityPool]]:
-    """Identify Buy-Side Liquidity (BSL: equal/old highs) and Sell-Side Liquidity (SSL: equal/old lows)."""
+    """
+    Identify Buy-Side Liquidity (BSL: equal/old highs) and Sell-Side Liquidity (SSL: equal/old lows).
+    Equal highs/lows are matched within `equal_tol_pips` (default 2 pips = 0.0002).
+    """
+    tol = pips_to_price(equal_tol_pips, pip_size)
+
     def _cluster(points: List[SwingPoint], kind: Literal["BSL", "SSL"]) -> List[LiquidityPool]:
         pools: List[LiquidityPool] = []
         for idx, pt in enumerate(points):
-            eq_matches = sum(
-                1
-                for other in points[:idx]
-                if abs(other.price - pt.price) / max(pt.price, 1e-9) <= equal_tol_pct
-            )
+            eq_matches = sum(1 for other in points[:idx] if abs(other.price - pt.price) <= tol)
             pools.append(LiquidityPool(kind=kind, price=pt.price, index=pt.index, equal_count=1 + eq_matches))
         return pools
 
@@ -331,9 +256,9 @@ def detect_liquidity_sweep(
     df_15m: pd.DataFrame,
     pools: List[LiquidityPool],
     side: Literal["BSL", "SSL"],
-    lookback_bars: int = 12,
+    lookback_bars: int = 16,
 ) -> Optional[LiquiditySweep]:
-    """Detect most recent valid liquidity sweep within lookback_bars."""
+    """Detect most recent valid liquidity sweep (wick through pool, candle closes back inside)."""
     n = len(df_15m)
     if n < 5 or not pools:
         return None
@@ -384,14 +309,16 @@ def detect_structure_shift(
 
     ref_swing = candidates[-1]
     n = len(df_15m)
-    for k in range(sweep.bar_index + 1, n - 1):
+    for k in range(sweep.bar_index + 1, n):
         close_k = float(df_15m["close"].iloc[k])
         broke = close_k > ref_swing.price if direction == "long" else close_k < ref_swing.price
         if broke:
             shift_kind: Literal["CHoCH", "BOS"] = "CHoCH"
             if len(candidates) >= 2:
                 prev = candidates[-2]
-                if (direction == "long" and ref_swing.price > prev.price) or (direction == "short" and ref_swing.price < prev.price):
+                if (direction == "long" and ref_swing.price > prev.price) or (
+                    direction == "short" and ref_swing.price < prev.price
+                ):
                     shift_kind = "BOS"
             return StructureShift(
                 kind=shift_kind,
@@ -404,7 +331,6 @@ def detect_structure_shift(
 
 
 def _is_zone_unmitigated(df_15m: pd.DataFrame, zone: EntryZone, check_from: int) -> bool:
-    """Check whether price closed cleanly through (invalidating) the zone before current bar."""
     end_idx = len(df_15m) - 1
     for i in range(check_from, end_idx):
         close_i = float(df_15m["close"].iloc[i])
@@ -421,15 +347,17 @@ def find_entry_zones(
     shift: StructureShift,
 ) -> List[EntryZone]:
     """
-    Detect FVG and Order Block (OB) created during the displacement leg,
-    plus secondary Inversion FVG (IFVG) and Breaker Block zones.
+    Detect FVG (candle1 high < candle3 low for bull, mirror bear) & Order Block (OB),
+    plus secondary IFVG (closed-through FVG) & Breaker Block (failed OB).
     """
     zones: List[EntryZone] = []
     direction = shift.direction
     leg_start = max(1, sweep.bar_index)
-    leg_end = min(len(df_15m) - 2, shift.break_index + 1)
+    leg_end = min(len(df_15m) - 1, shift.break_index + 1)
 
     for k in range(leg_start, leg_end):
+        if k + 1 >= len(df_15m):
+            continue
         c_prev = df_15m.iloc[k - 1]
         c_next = df_15m.iloc[k + 1]
         if direction == "long" and float(c_next["low"]) > float(c_prev["high"]):
@@ -456,6 +384,8 @@ def find_entry_zones(
 
     scan_start = max(1, sweep.bar_index - 12)
     for k in range(scan_start, sweep.bar_index):
+        if k + 1 >= len(df_15m):
+            continue
         c_prev = df_15m.iloc[k - 1]
         c_next = df_15m.iloc[k + 1]
         if direction == "long" and float(c_next["high"]) < float(c_prev["low"]):
@@ -522,61 +452,74 @@ def compute_smc_sl_tp(
     sweep: LiquiditySweep,
     zone: EntryZone,
     opposing_pools: List[LiquidityPool],
-    atr_val: float,
+    sl_buffer_pips: float = 1.0,
+    spread_pips: float = 1.0,
     min_rr: float = 2.0,
     preferred_rr: float = 3.0,
-    stop_buffer_atr: float = 0.15,
-) -> Optional[Tuple[float, float, float, float, float]]:
+    pip_size: float = PIP_SIZE,
+) -> Optional[Tuple[float, float, float, float, float, float]]:
     """
-    Compute Stop Loss (beyond sweep wick / OB), TP1 (minimum 1:2 RR), and TP2 (next opposite
-    liquidity pool beyond TP1, or preferred 1:3 RR). Returns (sl, tp1, tp2, rr1, rr2).
+    Compute EUR/USD SMC Entry (with spread), Stop Loss (beyond sweep wick + 1 pip + spread),
+    TP1 (minimum 1:2 RR), and TP2 (opposite liquidity pool >= TP1).
+    Returns (adj_entry, adj_sl, tp1, tp2, rr1, rr2).
     """
-    buffer = max(atr_val * stop_buffer_atr, entry_price * 0.0005)
+    buf = pips_to_price(sl_buffer_pips, pip_size)
     if direction == "long":
-        stop_loss = min(sweep.wick_price, zone.bottom) - buffer
-        risk_dist = entry_price - stop_loss
+        raw_sl = min(sweep.wick_price, zone.bottom) - buf
+        adj_entry, adj_sl = apply_spread("BUY", entry_price, raw_sl, spread_pips, pip_size)
+        # Ensure SL also includes extra 1 pip + spread clearance beyond sweep wick
+        adj_sl = round_price(min(adj_sl, sweep.wick_price - buf - pips_to_price(spread_pips, pip_size)))
+        risk_dist = adj_entry - adj_sl
         if risk_dist <= 0:
             return None
 
-        tp1 = entry_price + (min_rr * risk_dist)
-        pref_tp = entry_price + (preferred_rr * risk_dist)
-        valid_pools = sorted([p.price for p in opposing_pools if p.price > tp1])
-        tp2 = min(valid_pools, key=lambda p: abs(p - pref_tp)) if valid_pools else pref_tp
-        rr1 = (tp1 - entry_price) / risk_dist
-        rr2 = (tp2 - entry_price) / risk_dist
-        return stop_loss, tp1, tp2, rr1, rr2
+        tp1 = round_price(adj_entry + (min_rr * risk_dist))
+        pref_tp = round_price(adj_entry + (preferred_rr * risk_dist))
+        valid_pools = sorted([p.price for p in opposing_pools if p.price >= tp1])
+        tp2 = round_price(min(valid_pools, key=lambda p: abs(p - pref_tp))) if valid_pools else pref_tp
+        rr1 = (tp1 - adj_entry) / risk_dist
+        rr2 = (tp2 - adj_entry) / risk_dist
+        return adj_entry, adj_sl, tp1, tp2, rr1, rr2
 
-    stop_loss = max(sweep.wick_price, zone.top) + buffer
-    risk_dist = stop_loss - entry_price
+    raw_sl = max(sweep.wick_price, zone.top) + buf
+    adj_entry, adj_sl = apply_spread("SELL", entry_price, raw_sl, spread_pips, pip_size)
+    adj_sl = round_price(max(adj_sl, sweep.wick_price + buf + pips_to_price(spread_pips, pip_size)))
+    risk_dist = adj_sl - adj_entry
     if risk_dist <= 0:
         return None
 
-    tp1 = entry_price - (min_rr * risk_dist)
-    pref_tp = entry_price - (preferred_rr * risk_dist)
-    valid_pools = sorted([p.price for p in opposing_pools if p.price < tp1], reverse=True)
-    tp2 = min(valid_pools, key=lambda p: abs(p - pref_tp)) if valid_pools else pref_tp
-    rr1 = (entry_price - tp1) / risk_dist
-    rr2 = (entry_price - tp2) / risk_dist
-    return stop_loss, tp1, tp2, rr1, rr2
+    tp1 = round_price(adj_entry - (min_rr * risk_dist))
+    pref_tp = round_price(adj_entry - (preferred_rr * risk_dist))
+    valid_pools = sorted([p.price for p in opposing_pools if p.price <= tp1], reverse=True)
+    tp2 = round_price(min(valid_pools, key=lambda p: abs(p - pref_tp))) if valid_pools else pref_tp
+    rr1 = (adj_entry - tp1) / risk_dist
+    rr2 = (adj_entry - tp2) / risk_dist
+    return adj_entry, adj_sl, tp1, tp2, rr1, rr2
 
 
 class SmcStrategy(BaseStrategy):
     """
-    Smart Money Concepts (SMC) strategy implementing:
+    EUR/USD SMC / ICT Strategy:
     4H/1H Bias -> BSL/SSL Liquidity Sweep -> 15m CHoCH/BOS -> FVG/OB/IFVG/Breaker Entry.
     """
 
+    name = "SMC / ICT"
+
     def __init__(
         self,
+        smc_cfg: Optional[SmcConfig] = None,
         strategy_cfg: Optional[StrategyConfig] = None,
         risk_cfg: Optional[RiskConfig] = None,
+        inst_cfg: Optional[InstrumentConfig] = None,
     ):
         super().__init__(
-            name="SMC",
+            name="SMC / ICT",
             allowed_regimes=[MarketRegime.TREND, MarketRegime.RANGE, MarketRegime.SQUEEZE],
         )
         self.s_cfg = strategy_cfg or app_config.strategy
+        self.smc_cfg = smc_cfg or self.s_cfg.smc
         self.r_cfg = risk_cfg or app_config.risk
+        self.inst = inst_cfg or app_config.instrument
         self.last_signal: Optional[SmcSignal] = None
 
     def evaluate(
@@ -584,8 +527,13 @@ class SmcStrategy(BaseStrategy):
         df_15m: pd.DataFrame,
         df_1h: Optional[pd.DataFrame] = None,
         df_4h: Optional[pd.DataFrame] = None,
-        allow_pending_zone: bool = False,
+        allow_pending_zone: bool = True,
     ) -> SmcSignal:
+        if not self.smc_cfg.enabled:
+            sig = SmcSignal(action="flat", score=0.0, htf_bias="NEUTRAL", reason="SMC strategy disabled")
+            self.last_signal = sig
+            return sig
+
         if df_15m is None or len(df_15m) < 40:
             sig = SmcSignal(action="flat", score=0.0, htf_bias="NEUTRAL", reason="Insufficient 15m candles")
             self.last_signal = sig
@@ -593,42 +541,35 @@ class SmcStrategy(BaseStrategy):
 
         curr_ts = df_15m["time"].iloc[-1] if "time" in df_15m.columns else None
 
-        if self.s_cfg.smc_news_filter:
-            blocked, news_reason = is_high_impact_news_window(
-                curr_ts,
-                blackout_windows=self.s_cfg.news_blackout_windows,
-                blackout_minutes=self.s_cfg.news_blackout_minutes,
-            )
-            if blocked:
-                sig = SmcSignal(
-                    action="flat",
-                    score=0.0,
-                    htf_bias="NEUTRAL",
-                    news_blocked=True,
-                    reason=f"News blackout active: {news_reason}",
-                )
-                self.last_signal = sig
-                return sig
-
-        htf_bias, bias_meta = determine_htf_bias(
-            df_1h,
-            df_4h=df_4h,
-            use_ema_filter=self.s_cfg.smc_ema_filter,
+        blocked, news_reason = is_news_blackout(
+            curr_ts,
+            events=self.s_cfg.news_blackout_events,
+            blackout_minutes=self.s_cfg.news_blackout_minutes,
         )
+        if blocked:
+            sig = SmcSignal(
+                action="flat",
+                score=0.0,
+                htf_bias="NEUTRAL",
+                news_blocked=True,
+                reason=f"News blackout active: {news_reason}",
+            )
+            self.last_signal = sig
+            return sig
+
+        htf_bias, bias_meta = determine_htf_bias(df_1h, df_4h=df_4h, use_ema_filter=True)
         if htf_bias == "NEUTRAL":
             sig = SmcSignal(action="flat", score=0.0, htf_bias="NEUTRAL", reason="HTF bias is NEUTRAL", details=bias_meta)
             self.last_signal = sig
             return sig
 
-        highs_15m, lows_15m = detect_swings(
-            df_15m,
-            left=self.s_cfg.smc_swing_left,
-            right=self.s_cfg.smc_swing_right,
-        )
+        sw_len = max(2, int(self.smc_cfg.swing_length))
+        highs_15m, lows_15m = detect_swings(df_15m, left=sw_len, right=sw_len)
         bsl_pools, ssl_pools = find_liquidity_pools(
             highs_15m,
             lows_15m,
-            equal_tol_pct=self.s_cfg.smc_equal_tol_pct,
+            equal_tol_pips=self.smc_cfg.equal_level_tol_pips,
+            pip_size=self.inst.pip_size,
         )
 
         target_sweep_side: Literal["SSL", "BSL"] = "SSL" if htf_bias == "BULLISH" else "BSL"
@@ -639,7 +580,7 @@ class SmcStrategy(BaseStrategy):
             df_15m,
             sweep_pools,
             side=target_sweep_side,
-            lookback_bars=self.s_cfg.smc_sweep_lookback,
+            lookback_bars=self.smc_cfg.sweep_lookback_bars,
         )
         if sweep is None:
             sig = SmcSignal(
@@ -652,16 +593,16 @@ class SmcStrategy(BaseStrategy):
             self.last_signal = sig
             return sig
 
-        in_session_sweep, sweep_sess = is_in_trading_session(sweep.time, self.s_cfg)
-        in_session_now, now_sess = is_in_trading_session(curr_ts, self.s_cfg)
-        session_name = sweep_sess if in_session_sweep else now_sess
-        if self.s_cfg.smc_session_filter and not (in_session_sweep or in_session_now):
+        in_sess_sweep, sweep_sess, _ = get_trading_session(sweep.time, self.s_cfg)
+        in_sess_now, now_sess, _ = get_trading_session(curr_ts, self.s_cfg)
+        session_name = now_sess if in_sess_now else sweep_sess
+        if self.smc_cfg.sessions_only and not (in_sess_sweep or in_sess_now):
             sig = SmcSignal(
                 action="flat",
                 score=0.0,
                 htf_bias=htf_bias,
                 session=session_name,
-                reason=f"Outside London/NY open session ({session_name})",
+                reason=f"Outside London/NY session ({session_name})",
                 details=bias_meta,
             )
             self.last_signal = sig
@@ -674,8 +615,8 @@ class SmcStrategy(BaseStrategy):
                 score=0.0,
                 htf_bias=htf_bias,
                 session=session_name,
-                reason=f"{target_sweep_side} swept at {sweep.pool.price:.2f}; awaiting 15m CHoCH/BOS",
-                details={**bias_meta, "sweep_price": sweep.pool.price},
+                reason=f"{target_sweep_side} swept at {sweep.pool.price:.5f}; awaiting 15m CHoCH/BOS",
+                details={**bias_meta, "sweep_price": round_price(sweep.pool.price)},
             )
             self.last_signal = sig
             return sig
@@ -693,96 +634,73 @@ class SmcStrategy(BaseStrategy):
             self.last_signal = sig
             return sig
 
-        is_limit_mode = self.s_cfg.entry_order_type == "limit"
-        touched_zone = None if is_limit_mode else find_retracement_entry(df_15m, zones)
+        touched_zone = find_retracement_entry(df_15m, zones)
         if touched_zone is not None:
             active_zone = touched_zone
             entry_touched = True
-            entry_price = float(df_15m["close"].iloc[-1])
+            raw_entry = float(df_15m["close"].iloc[-1])
         elif allow_pending_zone:
             active_zone = _sort_zones(zones)[0]
             entry_touched = False
-            entry_price = round((active_zone.bottom + active_zone.top) / 2.0, 2)
+            raw_entry = round_price((active_zone.bottom + active_zone.top) / 2.0)
         else:
             sig = SmcSignal(
                 action="flat",
                 score=0.0,
                 htf_bias=htf_bias,
                 session=session_name,
-                reason=f"15m {shift.kind} confirmed; awaiting retracement into FVG/OB ({len(zones)} zone(s))",
+                reason=f"15m {shift.kind} confirmed; awaiting retracement into FVG/OB",
                 details={**bias_meta, "shift": shift.kind, "zones_count": len(zones)},
             )
             self.last_signal = sig
             return sig
 
-        atr_val = float(atr(df_15m, 14).iloc[-1])
         sl_tp = compute_smc_sl_tp(
             direction=shift.direction,
-            entry_price=entry_price,
+            entry_price=raw_entry,
             sweep=sweep,
             zone=active_zone,
             opposing_pools=opposing_pools,
-            atr_val=atr_val,
-            min_rr=self.r_cfg.min_rr_ratio,
-            preferred_rr=self.r_cfg.preferred_rr_ratio,
-            stop_buffer_atr=self.s_cfg.smc_stop_buffer_atr,
+            sl_buffer_pips=self.smc_cfg.sl_buffer_pips,
+            spread_pips=self.inst.spread_pips,
+            min_rr=self.smc_cfg.min_rr_ratio,
+            preferred_rr=self.smc_cfg.preferred_rr_ratio,
+            pip_size=self.inst.pip_size,
         )
         if sl_tp is None:
             sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason="Invalid SL/TP geometry")
             self.last_signal = sig
             return sig
 
-        stop_loss, tp1, tp2, rr1, rr2 = sl_tp
-        if rr1 + 1e-6 < self.r_cfg.min_rr_ratio:
+        entry_price, stop_loss, tp1, tp2, rr1, rr2 = sl_tp
+        if rr1 + 1e-6 < self.smc_cfg.min_rr_ratio:
             sig = SmcSignal(
                 action="flat",
                 score=0.0,
                 htf_bias=htf_bias,
                 session=session_name,
-                reason=f"RR {rr1:.2f} below minimum {self.r_cfg.min_rr_ratio:.1f}",
+                reason=f"RR {rr1:.2f} below minimum {self.smc_cfg.min_rr_ratio:.1f}",
             )
             self.last_signal = sig
             return sig
 
         setup_type = f"{active_zone.kind}_{shift.kind}"
-        if self.s_cfg.smc_allowed_setups:
-            allowed_setups = {s.strip() for s in self.s_cfg.smc_allowed_setups.split(",") if s.strip()}
-            if setup_type not in allowed_setups:
-                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"Setup {setup_type} filtered out")
-                self.last_signal = sig
-                return sig
-
-        if self.s_cfg.smc_allowed_sessions:
-            allowed_sess = {s.strip().upper() for s in self.s_cfg.smc_allowed_sessions.split(",") if s.strip()}
-            if session_name.upper() not in allowed_sess:
-                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"Session {session_name} filtered out")
-                self.last_signal = sig
-                return sig
-
-        if self.s_cfg.smc_blocked_hours_utc and curr_ts is not None:
-            dt_now = _to_utc_datetime(curr_ts)
-            blocked_hours = {int(h.strip()) for h in self.s_cfg.smc_blocked_hours_utc.split(",") if h.strip().isdigit()}
-            if dt_now is not None and dt_now.hour in blocked_hours:
-                sig = SmcSignal(action="flat", score=0.0, htf_bias=htf_bias, session=session_name, reason=f"UTC hour {dt_now.hour} blocked")
-                self.last_signal = sig
-                return sig
-
-        raw_score = 0.70 if active_zone.is_secondary else 0.85
+        raw_score = 0.75 if active_zone.is_secondary else 0.90
         score = raw_score if shift.direction == "long" else -raw_score
-        retest_note = "limit midpoint" if is_limit_mode else ("retest" if entry_touched else "zone pending")
-        reason_str = f"{target_sweep_side} sweep + 15m {shift.kind} + {active_zone.kind} {retest_note}"
+        retest_note = "retest" if entry_touched else "zone pending"
+        reason_str = f"{target_sweep_side} sweep ({sweep.pool.price:.5f}) + 15m {shift.kind} + {active_zone.kind} {retest_note}"
 
         sig = SmcSignal(
             action=shift.direction,
             score=score,
             htf_bias=htf_bias,
             setup_type=setup_type,
-            entry_price=round(entry_price, 2),
-            entry_zone=[round(active_zone.bottom, 2), round(active_zone.top, 2)],
+            entry_price=round_price(entry_price),
+            entry_zone=[round_price(active_zone.bottom), round_price(active_zone.top)],
             entry_touched=entry_touched,
-            stop_loss=round(stop_loss, 2),
-            take_profit=round(tp1, 2),
-            tp2=round(tp2, 2),
+            stop_loss=round_price(stop_loss),
+            take_profit=round_price(tp1),
+            tp2=round_price(tp2),
             rr_ratio=round(rr1, 2),
             rr_tp2=round(rr2, 2),
             session=session_name,
@@ -791,17 +709,49 @@ class SmcStrategy(BaseStrategy):
             details={
                 **bias_meta,
                 "sweep_pool": sweep.pool.kind,
-                "sweep_level": round(sweep.pool.price, 2),
-                "sweep_wick": round(sweep.wick_price, 2),
+                "sweep_level": round_price(sweep.pool.price),
+                "sweep_wick": round_price(sweep.wick_price),
                 "shift_kind": shift.kind,
-                "shift_level": round(shift.broken_level, 2),
+                "shift_level": round_price(shift.broken_level),
                 "zone_kind": active_zone.kind,
-                "zone_bottom": round(active_zone.bottom, 2),
-                "zone_top": round(active_zone.top, 2),
+                "zone_bottom": round_price(active_zone.bottom),
+                "zone_top": round_price(active_zone.top),
             },
         )
         self.last_signal = sig
         return sig
+
+    def evaluate_candidate(
+        self,
+        df_15m: pd.DataFrame,
+        df_1h: Optional[pd.DataFrame] = None,
+        df_4h: Optional[pd.DataFrame] = None,
+    ) -> Optional[StrategyCandidate]:
+        sig = self.evaluate(df_15m, df_1h=df_1h, df_4h=df_4h, allow_pending_zone=True)
+        if sig.action == "flat" or sig.entry_price is None or sig.stop_loss is None or sig.take_profit is None:
+            return None
+
+        direction: Literal["BUY", "SELL"] = "BUY" if sig.action == "long" else "SELL"
+        bar_ts = int(df_15m["time"].iloc[-1]) if "time" in df_15m.columns else 0
+        sweep_wick = float((sig.details or {}).get("sweep_wick", sig.stop_loss))
+        return build_candidate(
+            strategy=self.name,
+            direction=direction,
+            entry=sig.entry_price,
+            sl=sig.stop_loss,
+            tp1=sig.take_profit,
+            tp2=sig.tp2 or sig.take_profit,
+            timeframe=self.smc_cfg.timeframe,
+            setup_bar_ts=bar_ts,
+            setup_swing_price=sweep_wick,
+            reason=sig.reason,
+            session=sig.session,
+            htf_bias=sig.htf_bias,
+            entry_touched=sig.entry_touched,
+            entry_zone=sig.entry_zone,
+            metadata={"setup_type": sig.setup_type, **(sig.details or {})},
+            pip_size=self.inst.pip_size,
+        )
 
     def vote(self, df_15m: pd.DataFrame, df_1h: Optional[pd.DataFrame] = None) -> float:
         sig = self.evaluate(df_15m, df_1h, allow_pending_zone=False)

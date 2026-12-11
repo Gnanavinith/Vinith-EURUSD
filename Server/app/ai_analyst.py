@@ -1,14 +1,16 @@
 """
-Google Gemini AI Market Analyst & Notification Dispatcher.
-Integrates Google AI Studio / Gemini API to analyze market metrics,
-generate institutional-grade commentary, and dispatch alerts to Telegram.
+Google Gemini AI Market Analyst & Notification Dispatcher for EUR/USD Forex.
+Advisory commentary only — never places orders.
 """
+from __future__ import annotations
 
+import logging
 import os
 import time
-import logging
+from typing import Any, Dict, Optional
 import requests
-from typing import Any, Dict, Optional, Tuple
+
+from app.indicators.core import format_price
 
 log = logging.getLogger("ai_analyst")
 
@@ -17,7 +19,7 @@ class GeminiMarketAnalyst:
     def __init__(self):
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
-        self.fallback_model = "gemini-3.5-flash-lite"
+        self.fallback_model = "gemini-2.5-flash-lite"
         self.latest_analysis: Optional[Dict[str, Any]] = None
 
     def is_configured(self) -> bool:
@@ -31,10 +33,7 @@ class GeminiMarketAnalyst:
         models_to_try = [self.model, self.fallback_model]
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.3,
-                "maxOutputTokens": 600,
-            }
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 600},
         }
 
         for model_name in models_to_try:
@@ -56,55 +55,54 @@ class GeminiMarketAnalyst:
 
     def analyze_market(
         self,
-        symbol: str = "BTCUSD",
-        price: float = 65000.0,
+        symbol: str = "EUR/USD",
+        price: float = 1.08500,
         regime: str = "TREND",
         rsi: float = 50.0,
         adx: float = 25.0,
-        ema_fast: float = 0.0,
-        ema_slow: float = 0.0,
+        ema_fast: float = 1.08500,
+        ema_slow: float = 1.08450,
         trend_1h: str = "BULLISH",
         score: float = 0.0,
-        orderbook: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """
-        Runs deep AI market analysis over the latest quantitative parameters.
-        """
+        p_str = format_price(price, 5)
+        f_str = format_price(ema_fast, 5)
+        s_str = format_price(ema_slow, 5)
+
         prompt = (
-            f"You are a professional algorithmic cryptocurrency trading analyst for Bitcoin Perpetual futures on Delta Exchange.\n"
+            f"You are a senior institutional FX quantitative analyst for {symbol}.\n"
             f"Current quantitative market data:\n"
-            f"- Symbol: {symbol}\n"
-            f"- Current Price: ${price:,.2f}\n"
+            f"- Pair: {symbol}\n"
+            f"- Spot Price: {p_str}\n"
             f"- Market Regime: {regime}\n"
             f"- 15m RSI(14): {rsi:.1f}\n"
-            f"- 15m ADX(14): {adx:.1f} (Trend strength)\n"
-            f"- EMA Cross: Fast(9)=${ema_fast:,.2f} vs Slow(21)=${ema_slow:,.2f}\n"
+            f"- 15m ADX(14): {adx:.1f}\n"
+            f"- 15m EMA(9): {f_str} vs EMA(21): {s_str}\n"
             f"- 1h Higher Timeframe Trend: {trend_1h}\n"
-            f"- Strategy Aggregator Signal Score: {score:+.2f} (-1.0 max short to +1.0 max long)\n\n"
-            f"Provide a structured analysis in exactly the following format:\n"
+            f"- Confluence Score: {score:.0f}/100\n\n"
+            f"Provide structured analysis in this exact format:\n"
             f"BIAS: [BULLISH | BEARISH | NEUTRAL]\n"
-            f"CONFIDENCE: [e.g. 80%]\n"
-            f"KEY_SUPPORT: [e.g. $89,500]\n"
-            f"KEY_RESISTANCE: [e.g. $91,800]\n"
-            f"SUMMARY: [One concise sentence summarizing the market stance]\n"
+            f"CONFIDENCE: [e.g. 75%]\n"
+            f"KEY_SUPPORT: [5-decimal price e.g. 1.08200]\n"
+            f"KEY_RESISTANCE: [5-decimal price e.g. 1.08900]\n"
+            f"SUMMARY: [One concise sentence summarizing EUR/USD stance]\n"
             f"INSIGHTS:\n"
-            f"- [Bullet 1: Momentum & indicators evaluation]\n"
-            f"- [Bullet 2: Support/Resistance & liquidity takeaway]\n"
-            f"- [Bullet 3: Tactical advice for the automated bot (e.g. buy dips, hold flat, trail SL)]\n"
+            f"- [Bullet 1: Momentum & regime]\n"
+            f"- [Bullet 2: Key FX levels / pivots / liquidity]\n"
+            f"- [Bullet 3: Session & risk note]\n"
         )
 
         raw_text = self._call_gemini(prompt)
 
         bias = "NEUTRAL"
         confidence = "70%"
-        key_support = f"${price * 0.98:,.0f}"
-        key_resistance = f"${price * 1.02:,.0f}"
-        summary = f"BTC trading at ${price:,.2f} in {regime} regime."
+        key_support = format_price(price - 0.0030, 5)
+        key_resistance = format_price(price + 0.0030, 5)
+        summary = f"EUR/USD trading at {p_str} in {regime} regime (1h {trend_1h})."
         insights = []
 
         if raw_text:
-            lines = raw_text.splitlines()
-            for line in lines:
+            for line in raw_text.splitlines():
                 l = line.strip()
                 if l.startswith("BIAS:"):
                     bias = l.replace("BIAS:", "").strip().upper()
@@ -119,19 +117,16 @@ class GeminiMarketAnalyst:
                 elif l.startswith("- ") or l.startswith("• "):
                     insights.append(l[2:].strip())
 
-        if not insights and raw_text:
-            insights = [line.strip() for line in raw_text.splitlines() if line.strip() and not line.startswith(("BIAS:", "CONFIDENCE:", "KEY_", "SUMMARY:"))][:3]
-
         if not insights:
             insights = [
-                f"Market regime identified as {regime} with ADX at {adx:.1f}.",
-                f"RSI currently at {rsi:.1f} indicates {'overbought' if rsi > 70 else 'oversold' if rsi < 30 else 'balanced'} momentum.",
-                f"Strategy signal score is {score:+.2f} with 1h higher-timeframe {trend_1h}.",
+                f"15m regime is {regime} with ADX(14) at {adx:.1f}.",
+                f"RSI(14) at {rsi:.1f} reflects {'overbought' if rsi > 70 else 'oversold' if rsi < 30 else 'balanced'} momentum.",
+                f"1h higher-timeframe structure bias is {trend_1h}.",
             ]
 
         analysis = {
             "symbol": symbol,
-            "price": price,
+            "price": round(float(price), 5),
             "regime": regime,
             "bias": bias,
             "confidence": confidence,
@@ -146,17 +141,14 @@ class GeminiMarketAnalyst:
         }
 
         self.latest_analysis = analysis
-        log.info("Gemini AI Market Analysis completed: Bias=%s (%s), Summary=%s", bias, confidence, summary)
         return analysis
 
     def format_for_messenger(self, analysis: Dict[str, Any]) -> str:
-        """Formats analysis for Telegram Bot messaging."""
         bias_emoji = "🟢" if "BULL" in analysis.get("bias", "") else "🔴" if "BEAR" in analysis.get("bias", "") else "🟡"
         insights_str = "\n".join([f"• {i}" for i in analysis.get("insights", [])])
-
         return (
-            f"🤖 AI MARKET INTELLIGENCE (Google Gemini)\n\n"
-            f"Asset: {analysis.get('symbol')} (${analysis.get('price', 0):,.2f})\n"
+            f"🤖 EUR/USD AI MARKET INTELLIGENCE\n\n"
+            f"Pair: {analysis.get('symbol')} ({format_price(analysis.get('price', 0.0), 5)})\n"
             f"Stance: {bias_emoji} {analysis.get('bias')} ({analysis.get('confidence')})\n"
             f"Regime: {analysis.get('regime')}\n"
             f"Levels: Supp {analysis.get('key_support')} | Res {analysis.get('key_resistance')}\n\n"
@@ -166,10 +158,8 @@ class GeminiMarketAnalyst:
         )
 
     def dispatch_notifications(self, analysis: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatches formatted message solely to Telegram."""
         msg = self.format_for_messenger(analysis)
         results: Dict[str, Any] = {"telegram": False, "details": {}}
-
         try:
             from app.telegram import telegram_notifier
             tg_ok, tg_detail = telegram_notifier.send_message(msg)
@@ -177,9 +167,7 @@ class GeminiMarketAnalyst:
             results["details"]["telegram"] = tg_detail
         except Exception as e:
             results["details"]["telegram"] = str(e)
-
         return results
 
 
 ai_analyst = GeminiMarketAnalyst()
-

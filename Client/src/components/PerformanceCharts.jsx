@@ -6,7 +6,7 @@ export default function PerformanceCharts({ signals = [] }) {
   const closedTrades = useMemo(
     () =>
       signals
-        .filter((s) => s.realized_r !== null && s.realized_r !== undefined && ['TP1_HIT', 'TP2_HIT', 'SL_HIT'].includes(s.status))
+        .filter((s) => s.realized_r !== null && s.realized_r !== undefined && ['tp1', 'tp2', 'sl', 'TP1_HIT', 'TP2_HIT', 'SL_HIT'].includes(s.status))
         .slice()
         .sort((a, b) => (a.closed_ts || a.created_ts || 0) - (b.closed_ts || b.created_ts || 0)),
     [signals]

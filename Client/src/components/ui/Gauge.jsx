@@ -1,4 +1,4 @@
-import { money } from '../../utils/formatters.js'
+import { fxPrice } from '../../utils/formatters.js'
 
 export default function Gauge({ signal, currentPrice }) {
   if (!signal) {
@@ -7,7 +7,7 @@ export default function Gauge({ signal, currentPrice }) {
         <div className="flex items-center justify-between text-[0.75rem]">
           <span className="font-medium text-[var(--text-muted)]">Price Ladder Gauge</span>
           <span className="font-mono text-[var(--text-muted)] tabular-nums">
-            {currentPrice > 0 ? `Live: ${money(currentPrice)}` : 'Live: —'}
+            {currentPrice > 0 ? `Spot: ${fxPrice(currentPrice)}` : 'Spot: —'}
           </span>
         </div>
         <div className="h-8 flex items-center">
@@ -22,8 +22,9 @@ export default function Gauge({ signal, currentPrice }) {
       </div>
     )
   }
-  const sl = Number(signal.stop_loss || 0)
-  const entry = Number(signal.entry_price || 0)
+
+  const sl = Number(signal.sl || signal.stop_loss || 0)
+  const entry = Number(signal.entry || signal.entry_price || 0)
   const tp1 = Number(signal.tp1 || 0)
   const tp2 = Number(signal.tp2 || tp1 || 0)
   const spot = Number(currentPrice || 0)
@@ -36,7 +37,7 @@ export default function Gauge({ signal, currentPrice }) {
 
   const minP = Math.min(...pts)
   const maxP = Math.max(...pts)
-  const span = Math.max(1, maxP - minP)
+  const span = Math.max(0.0001, maxP - minP)
   const pct = (v) => Math.max(2, Math.min(98, ((v - minP) / span) * 100))
 
   const nodes = [
@@ -52,21 +53,21 @@ export default function Gauge({ signal, currentPrice }) {
   return (
     <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[0.75rem]">
-        <span className="font-medium text-[var(--text-muted)]">Price Ladder Gauge</span>
+        <span className="font-medium text-[var(--text-muted)]">Price Ladder Gauge (EUR/USD)</span>
         {spot > 0 && (
           <span className="font-mono font-medium text-[var(--text)] tabular-nums">
-            Live: {money(spot)}
+            Spot: {fxPrice(spot)}
           </span>
         )}
       </div>
 
-      <div className="relative h-8 flex items-center" role="img" aria-label="Signal SL, Entry, TP1, TP2, and Live Price gauge">
+      <div className="relative h-8 flex items-center" role="img" aria-label="Signal SL, Entry, TP1, TP2, and Spot gauge">
         <div className="w-full h-1.5 rounded-full bg-[var(--border)] relative">
           {zone && (
             <div
               className="absolute top-0 bottom-0 rounded-full bg-[var(--primary)]/30"
               style={{ left: `${zoneLeft}%`, width: `${zoneWidth}%` }}
-              title={`Entry zone ${money(zone[0])} – ${money(zone[1])}`}
+              title={`Entry zone ${fxPrice(zone[0])} – ${fxPrice(zone[1])}`}
             />
           )}
           {nodes.map((n) => (
@@ -74,7 +75,7 @@ export default function Gauge({ signal, currentPrice }) {
               key={n.key}
               className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2"
               style={{ left: `${pct(n.value)}%` }}
-              title={`${n.key}: ${money(n.value)}`}
+              title={`${n.key}: ${fxPrice(n.value)}`}
             >
               <span className={`block w-3 h-3 rounded-full border-2 border-[var(--surface)] ${n.dot}`} />
             </div>
@@ -83,7 +84,7 @@ export default function Gauge({ signal, currentPrice }) {
             <div
               className="absolute -top-2 -bottom-2 -translate-x-1/2 w-0.5 bg-[var(--text)]"
               style={{ left: `${pct(spot)}%` }}
-              title={`Live price: ${money(spot)}`}
+              title={`Spot price: ${fxPrice(spot)}`}
             />
           )}
         </div>
@@ -93,7 +94,7 @@ export default function Gauge({ signal, currentPrice }) {
         {nodes.map((n) => (
           <div key={n.key} className="flex items-center justify-between sm:justify-start gap-1.5 rounded-[6px] bg-[var(--surface)] px-2 py-1 border border-[var(--border)]">
             <span className="text-[var(--text-muted)]">{n.key}</span>
-            <span className={`font-semibold ${n.txt}`}>{money(n.value, 0)}</span>
+            <span className={`font-semibold ${n.txt}`}>{fxPrice(n.value)}</span>
           </div>
         ))}
       </div>

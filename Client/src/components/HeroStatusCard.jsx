@@ -2,41 +2,44 @@ import Badge from './ui/Badge.jsx'
 import Card from './ui/Card.jsx'
 import Gauge from './ui/Gauge.jsx'
 import StatusPill from './ui/StatusPill.jsx'
-import { directionMeta, fmtDuration, fmtPct, fmtR, money } from '../utils/formatters.js'
+import { directionMeta, fmtDuration, fmtPct, fmtPips, fmtR, fxPrice } from '../utils/formatters.js'
 
-function deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, livePrice, nowSec, loading) {
-  const expiryBars = Number(cfg?.smc?.expiry_bars ?? 48)
-  const tfSecs = cfg?.signal?.timeframe === '1h' ? 3600 : 900
+const PIP_SIZE = 0.0001
+
+function deriveHeroState(activeSignal, latestSignal, cooldownRem, diag, cfg, livePrice, nowSec, loading) {
+  const expiryBars = Number(cfg?.global_rules?.signal_expiry_candles ?? 8)
+  const tfSecs = cfg?.global_rules?.primary_timeframe === '1h' ? 3600 : 900
 
   if (activeSignal) {
-    const isLong = String(activeSignal.direction).toUpperCase() === 'LONG'
-    const entry = Number(activeSignal.entry_price || 0)
-    const sl = Number(activeSignal.stop_loss || 0)
-    const tp1 = Number(activeSignal.tp1 || 0)
-    const tp2 = Number(activeSignal.tp2 || tp1 || 0)
+    const dirUp = String(activeSignal.direction || '').toUpperCase()
+    const isBuy = dirUp === 'BUY' || dirUp === 'LONG'
+    const entry = Number(activeSignal.entry ?? activeSignal.entry_price ?? 0)
+    const sl = Number(activeSignal.sl ?? activeSignal.stop_loss ?? 0)
+    const tp1 = Number(activeSignal.tp1 ?? 0)
+    const tp2 = Number(activeSignal.tp2 ?? tp1 ?? 0)
     const riskDist = Math.abs(entry - sl)
     const spot = Number(livePrice || entry)
+    const statusLow = String(activeSignal.status || '').toLowerCase()
 
-    const distSlPct = spot > 0 && sl > 0 ? ((sl - spot) / spot) * 100 : null
-    const distTp1Pct = spot > 0 && tp1 > 0 ? ((tp1 - spot) / spot) * 100 : null
-    const distSlR = riskDist > 0 && spot > 0 ? (isLong ? (sl - spot) : (spot - sl)) / riskDist : null
-    const distTp1R = riskDist > 0 && spot > 0 ? (isLong ? (tp1 - spot) : (spot - tp1)) / riskDist : null
+    const distSlPips = spot > 0 && sl > 0 ? Math.abs(sl - spot) / PIP_SIZE : null
+    const distTp1Pips = spot > 0 && tp1 > 0 ? Math.abs(tp1 - spot) / PIP_SIZE : null
+    const distSlR = riskDist > 0 && spot > 0 ? (isBuy ? (sl - spot) : (spot - sl)) / riskDist : null
+    const distTp1R = riskDist > 0 && spot > 0 ? (isBuy ? (tp1 - spot) : (spot - tp1)) / riskDist : null
     const unrealizedR =
-      activeSignal.status === 'ACTIVE' && riskDist > 0 && spot > 0
-        ? (isLong ? spot - entry : entry - spot) / riskDist
+      statusLow === 'active' && riskDist > 0 && spot > 0
+        ? (isBuy ? spot - entry : entry - spot) / riskDist
         : null
 
     const expiryAt = Number(activeSignal.created_ts || nowSec) + expiryBars * tfSecs
-    const timeToExpirySec = activeSignal.status === 'PENDING_ENTRY' ? Math.max(0, expiryAt - nowSec) : null
+    const timeToExpirySec = statusLow === 'pending' ? Math.max(0, expiryAt - nowSec) : null
 
-    if (activeSignal.status === 'PENDING_ENTRY') {
-      const sideVerb = isLong ? 'BUY limit' : 'SELL limit'
+    if (statusLow === 'pending') {
       return {
         signal: activeSignal,
         headline: 'Entry pending',
-        actionLine: `Place ${sideVerb} at ${money(entry)}, stop at ${money(sl)}, TP1 at ${money(tp1)}.`,
-        distSlPct,
-        distTp1Pct,
+        actionLine: `Watch ${dirUp} zone near ${fxPrice(entry)} · SL ${fxPrice(sl)} (${Number(activeSignal.sl_pips || 0).toFixed(1)} pips) · TP1 ${fxPrice(tp1)}.`,
+        distSlPips,
+        distTp1Pips,
         distSlR,
         distTp1R,
         unrealizedR: 0,
@@ -45,15 +48,15 @@ function deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, 
     }
 
     const actionLine = activeSignal.tp1_hit
-      ? `TP1 reached — move stop to breakeven (${money(entry)}) and trail toward TP2 (${money(tp2)}).`
-      : `Hold manual position with stop at ${money(sl)}; partial TP1 target at ${money(tp1)}.`
+      ? `TP1 reached — book 50% and move SL to breakeven (${fxPrice(entry)}); trailing TP2 (${fxPrice(tp2)}).`
+      : `Manual ${dirUp} active at ${fxPrice(entry)} · SL ${fxPrice(sl)} · TP1 ${fxPrice(tp1)} · Lots ${Number(activeSignal.lots || 0).toFixed(2)}.`
 
     return {
       signal: activeSignal,
-      headline: 'Trade active',
+      headline: 'Signal active',
       actionLine,
-      distSlPct,
-      distTp1Pct,
+      distSlPips,
+      distTp1Pips,
       distSlR,
       distTp1R,
       unrealizedR,
@@ -65,9 +68,9 @@ function deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, 
     return {
       signal: latestSignal,
       headline: 'Cooldown active',
-      actionLine: `Nothing to do — post-signal cooldown ends in ${fmtDuration(cooldownRem)}.`,
-      distSlPct: null,
-      distTp1Pct: null,
+      actionLine: `Standing by — post-signal cooldown ends in ${fmtDuration(cooldownRem)}.`,
+      distSlPips: null,
+      distTp1Pips: null,
       distSlR: null,
       distTp1R: null,
       unrealizedR: null,
@@ -76,15 +79,15 @@ function deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, 
   }
 
   if (latestSignal) {
-    const rText = latestSignal.realized_r !== null && latestSignal.realized_r !== undefined
-      ? ` (${fmtR(latestSignal.realized_r)})`
+    const pText = latestSignal.realized_pips !== null && latestSignal.realized_pips !== undefined
+      ? ` (${fmtPips(latestSignal.realized_pips, true)} / ${fmtR(latestSignal.realized_r)})`
       : ''
     return {
       signal: latestSignal,
-      headline: 'Last trade closed',
-      actionLine: `Nothing to do — awaiting next HTF sweep & 15m CHoCH/BOS (${latestSignal.status}${rText}).`,
-      distSlPct: null,
-      distTp1Pct: null,
+      headline: 'Last signal closed',
+      actionLine: `Scanning closed EUR/USD candles — last ${latestSignal.strategy || 'setup'} finished ${String(latestSignal.status || '').toUpperCase()}${pText}.`,
+      distSlPips: null,
+      distTp1Pips: null,
       distSlR: null,
       distTp1R: null,
       unrealizedR: latestSignal.realized_r,
@@ -94,12 +97,12 @@ function deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, 
 
   return {
     signal: null,
-    headline: 'Waiting for setup',
+    headline: 'Waiting for EUR/USD setup',
     actionLine: loading
-      ? 'Nothing to do — syncing latest 15m / 1H / 4H BTCUSD signal state.'
-      : `Nothing to do — ${smcDiag?.reason || 'monitoring 15m / 1H / 4H BTCUSD structure.'}`,
-    distSlPct: null,
-    distTp1Pct: null,
+      ? 'Syncing latest 15min / 1H / 4H / 1D EUR/USD candle state.'
+      : `${diag?.reason || 'Monitoring closed 15min / 1H / 4H EUR/USD candles across 6 strategies.'}`,
+    distSlPips: null,
+    distTp1Pips: null,
     distSlR: null,
     distTp1R: null,
     unrealizedR: null,
@@ -112,13 +115,13 @@ export default function HeroStatusCard({
   activeSignal,
   latestSignal,
   cooldownRem,
-  smcDiag,
+  diag,
   cfg,
   livePrice,
   nowSec,
   bucketEstimate,
 }) {
-  const state = deriveHeroState(activeSignal, latestSignal, cooldownRem, smcDiag, cfg, livePrice, nowSec, loading)
+  const state = deriveHeroState(activeSignal, latestSignal, cooldownRem, diag, cfg, livePrice, nowSec, loading)
   const sig = state.signal
   const dir = sig ? directionMeta(sig.direction) : null
 
@@ -129,17 +132,20 @@ export default function HeroStatusCard({
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[0.75rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                Current status
+                EUR/USD · Phase 1 Signal-Only
               </span>
-              <Badge tone="warn">MANUAL ONLY</Badge>
+              <Badge tone="warn">MANUAL EXECUTION</Badge>
               {sig ? <StatusPill status={sig.status} /> : <Badge tone="muted">Scanning</Badge>}
+              {sig?.score !== undefined && (
+                <Badge tone={Number(sig.score) >= 80 ? 'long' : 'info'}>Score {sig.score}/100</Badge>
+              )}
             </div>
             <h1 className="text-[1.75rem] sm:text-[2.5rem] font-semibold leading-[1.15] text-[var(--text)]">
               {state.headline}
             </h1>
           </div>
 
-          <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0 min-w-[130px]">
+          <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0 min-w-[140px]">
             {dir ? (
               <Badge tone={dir.tone} className="text-[0.875rem] px-3 py-1 font-mono">
                 {dir.label}
@@ -150,44 +156,61 @@ export default function HeroStatusCard({
               </Badge>
             )}
             <span className="text-[0.75rem] font-mono text-[var(--text-muted)] whitespace-nowrap">
-              {sig ? `${sig.setup_type || 'SMC'} · ${sig.session || 'UTC'} · ${sig.timeframe || '15m'}` : '15m · 1H/4H SMC'}
+              {sig
+                ? `${sig.strategy || sig.setup_type || 'Strategy'} · ${sig.session || 'UTC'} · ${sig.timeframe || '15min'}`
+                : '15min · 1H · 4H · 1D'}
             </span>
           </div>
         </div>
 
         <p className="w-full text-[0.875rem] sm:text-[1rem] text-[var(--text)] bg-[var(--surface-2)] border border-[var(--border)] rounded-[8px] px-3 py-2 font-medium min-h-[52px] sm:min-h-[42px] flex items-center">
-          <span>What to do now: <span className="font-normal">{state.actionLine}</span></span>
+          <span>Summary: <span className="font-normal">{state.actionLine}</span></span>
         </p>
       </div>
 
-      {/* Fixed-geometry metrics grid avoids CLS when signal payload hydrates */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-[0.75rem]">
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
           <div className="text-[var(--text-muted)] whitespace-nowrap">Entry</div>
-          <div className="font-mono font-semibold text-[0.875rem] tabular-nums mt-0.5 whitespace-nowrap">{sig ? money(sig.entry_price) : '—'}</div>
-        </div>
-        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)] whitespace-nowrap">Stop Loss</div>
-          <div className="font-mono font-semibold text-[0.875rem] text-[var(--short-text)] tabular-nums mt-0.5 whitespace-nowrap">{sig ? money(sig.stop_loss) : '—'}</div>
-        </div>
-        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)] whitespace-nowrap">TP1 {sig?.rr_ratio ? `(1:${sig.rr_ratio})` : ''}</div>
-          <div className="font-mono font-semibold text-[0.875rem] text-[var(--long-text)] tabular-nums mt-0.5 whitespace-nowrap">{sig ? money(sig.tp1) : '—'}</div>
-        </div>
-        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)] whitespace-nowrap">TP2 {sig ? `(1:${sig.rr_tp2 ?? sig.rr_ratio})` : ''}</div>
-          <div className="font-mono font-semibold text-[0.875rem] text-[var(--long-text)] tabular-nums mt-0.5 whitespace-nowrap">{sig ? money(sig.tp2) : '—'}</div>
-        </div>
-        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)]">Dist to SL</div>
-          <div className="font-mono font-medium text-[0.875rem] tabular-nums mt-0.5">
-            {state.distSlPct !== null ? `${Math.abs(state.distSlPct).toFixed(2)}% (${fmtR(state.distSlR)})` : '—'}
+          <div className="font-mono font-semibold text-[0.875rem] tabular-nums mt-0.5 whitespace-nowrap">
+            {sig ? fxPrice(sig.entry ?? sig.entry_price) : '—'}
           </div>
         </div>
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)]">Dist to TP1</div>
+          <div className="text-[var(--text-muted)] whitespace-nowrap">
+            SL {sig?.sl_pips ? `(${Number(sig.sl_pips).toFixed(1)}p)` : ''}
+          </div>
+          <div className="font-mono font-semibold text-[0.875rem] text-[var(--short-text)] tabular-nums mt-0.5 whitespace-nowrap">
+            {sig ? fxPrice(sig.sl ?? sig.stop_loss) : '—'}
+          </div>
+        </div>
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+          <div className="text-[var(--text-muted)] whitespace-nowrap">
+            TP1 {sig?.tp1_pips ? `(${Number(sig.tp1_pips).toFixed(1)}p)` : ''}
+          </div>
+          <div className="font-mono font-semibold text-[0.875rem] text-[var(--long-text)] tabular-nums mt-0.5 whitespace-nowrap">
+            {sig ? fxPrice(sig.tp1) : '—'}
+          </div>
+        </div>
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+          <div className="text-[var(--text-muted)] whitespace-nowrap">
+            TP2 {sig?.tp2_pips ? `(${Number(sig.tp2_pips).toFixed(1)}p)` : ''}
+          </div>
+          <div className="font-mono font-semibold text-[0.875rem] text-[var(--long-text)] tabular-nums mt-0.5 whitespace-nowrap">
+            {sig ? fxPrice(sig.tp2) : '—'}
+          </div>
+        </div>
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+          <div className="text-[var(--text-muted)]">Suggested Lots</div>
+          <div className="font-mono font-semibold text-[0.875rem] tabular-nums mt-0.5">
+            {sig?.lots !== undefined ? `${Number(sig.lots).toFixed(2)} (${sig.risk_pct ?? 1}%)` : '—'}
+          </div>
+        </div>
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+          <div className="text-[var(--text-muted)]">R:R / Dist TP1</div>
           <div className="font-mono font-medium text-[0.875rem] tabular-nums mt-0.5">
-            {state.distTp1Pct !== null ? `${Math.abs(state.distTp1Pct).toFixed(2)}% (${fmtR(state.distTp1R)})` : '—'}
+            {state.distTp1Pips !== null
+              ? `${state.distTp1Pips.toFixed(1)}p (${fmtR(state.distTp1R)})`
+              : sig?.rr ? `1:${Number(sig.rr).toFixed(1)}` : '—'}
           </div>
         </div>
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
@@ -199,7 +222,7 @@ export default function HeroStatusCard({
           </div>
         </div>
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
-          <div className="text-[var(--text-muted)]">Time to Expiry</div>
+          <div className="text-[var(--text-muted)]">Expiry / Status</div>
           <div className="font-mono font-medium text-[0.875rem] tabular-nums mt-0.5">
             {state.timeToExpirySec !== null ? fmtDuration(state.timeToExpirySec) : activeSignal ? 'Active' : sig ? 'Closed' : '—'}
           </div>
@@ -231,7 +254,7 @@ export default function HeroStatusCard({
           </>
         ) : (
           <span className="text-[var(--text-muted)]">
-            Bayesian bucket stats &amp; credible intervals attach automatically once a signal forms.
+            Educational signals only. Not investment advice. Past performance does not guarantee future results.
           </span>
         )}
       </div>

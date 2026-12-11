@@ -6,7 +6,7 @@ import StatusPill from './ui/StatusPill.jsx'
 import FilterBar from './FilterBar.jsx'
 import Select from './Select.jsx'
 import { PanelSkeleton } from './ui/Skeleton.jsx'
-import { directionMeta, downloadCSV, fmtR, fmtTimeUTC, money } from '../utils/formatters.js'
+import { directionMeta, downloadCSV, fmtPips, fmtR, fmtTimeUTC, fxPrice } from '../utils/formatters.js'
 
 const ROW_HEIGHT = 48
 const VIEWPORT_H = 440
@@ -25,11 +25,7 @@ function SignalDetailDrawer({ signal, onClose }) {
   const dir = directionMeta(signal.direction)
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/40"
-      onClick={onClose}
-      role="presentation"
-    >
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={onClose} role="presentation">
       <aside
         role="dialog"
         aria-modal="true"
@@ -41,7 +37,7 @@ function SignalDetailDrawer({ signal, onClose }) {
           <div>
             <div className="text-[0.75rem] text-[var(--text-muted)] font-mono">{signal.id}</div>
             <h3 className="text-[1.25rem] font-semibold text-[var(--text)] mt-0.5">
-              {signal.setup_type || 'SMC Signal'}
+              {signal.strategy || signal.setup_type || 'EUR/USD Signal'}
             </h3>
           </div>
           <button
@@ -58,25 +54,25 @@ function SignalDetailDrawer({ signal, onClose }) {
           <Badge tone={dir.tone}>{dir.label}</Badge>
           <StatusPill status={signal.status} />
           <Badge tone="neutral">{signal.session || 'UTC'}</Badge>
-          {signal.regime && <Badge tone="neutral">{signal.regime}</Badge>}
+          {signal.score !== undefined && <Badge tone="info">Score {signal.score}</Badge>}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 font-mono text-[0.875rem] tabular-nums">
           <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3">
             <div className="text-[0.75rem] text-[var(--text-muted)]">Entry</div>
-            <div className="font-semibold mt-0.5">{money(signal.entry_price)}</div>
+            <div className="font-semibold mt-0.5">{fxPrice(signal.entry ?? signal.entry_price)}</div>
           </div>
           <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3">
-            <div className="text-[0.75rem] text-[var(--text-muted)]">Stop Loss</div>
-            <div className="font-semibold text-[var(--short-text)] mt-0.5">{money(signal.stop_loss)}</div>
+            <div className="text-[0.75rem] text-[var(--text-muted)]">SL ({Number(signal.sl_pips || 0).toFixed(1)} pips)</div>
+            <div className="font-semibold text-[var(--short-text)] mt-0.5">{fxPrice(signal.sl ?? signal.stop_loss)}</div>
           </div>
           <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3">
-            <div className="text-[0.75rem] text-[var(--text-muted)]">TP1 (1:{signal.rr_ratio})</div>
-            <div className="font-semibold text-[var(--long-text)] mt-0.5">{money(signal.tp1)}</div>
+            <div className="text-[0.75rem] text-[var(--text-muted)]">TP1 ({Number(signal.tp1_pips || 0).toFixed(1)} pips)</div>
+            <div className="font-semibold text-[var(--long-text)] mt-0.5">{fxPrice(signal.tp1)}</div>
           </div>
           <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3">
-            <div className="text-[0.75rem] text-[var(--text-muted)]">TP2 (1:{signal.rr_tp2 ?? signal.rr_ratio})</div>
-            <div className="font-semibold text-[var(--long-text)] mt-0.5">{money(signal.tp2)}</div>
+            <div className="text-[0.75rem] text-[var(--text-muted)]">TP2 ({Number(signal.tp2_pips || 0).toFixed(1)} pips)</div>
+            <div className="font-semibold text-[var(--long-text)] mt-0.5">{fxPrice(signal.tp2)}</div>
           </div>
         </div>
 
@@ -87,21 +83,19 @@ function SignalDetailDrawer({ signal, onClose }) {
               Number(signal.realized_r ?? 0) > 0 ? 'text-[var(--long-text)]' : Number(signal.realized_r ?? 0) < 0 ? 'text-[var(--short-text)]' : 'text-[var(--text-muted)]'
             }`}>
               {signal.realized_r !== null && signal.realized_r !== undefined
-                ? `${Number(signal.realized_r) >= 0 ? '✓ ' : '✕ '}${fmtR(signal.realized_r)}`
-                : 'Open / No fill'}
+                ? `${fmtPips(signal.realized_pips, true)} (${fmtR(signal.realized_r)})`
+                : 'Open / Pending'}
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-[var(--text-muted)]">Entry Zone</span>
+            <span className="text-[var(--text-muted)]">Suggested Lots</span>
             <span className="font-mono text-xs tabular-nums">
-              {Array.isArray(signal.entry_zone)
-                ? `${money(signal.entry_zone[0])} – ${money(signal.entry_zone[1])}`
-                : '—'}
+              {signal.lots !== undefined ? `${Number(signal.lots).toFixed(2)} lots (${signal.risk_pct ?? 1}% / $${signal.risk_usd ?? '—'})` : '—'}
             </span>
           </div>
           <div className="flex justify-between">
             <span className="text-[var(--text-muted)]">Created (UTC)</span>
-            <span className="font-mono text-xs tabular-nums">{fmtTimeUTC(signal.created_iso || signal.created_ts)}</span>
+            <span className="font-mono text-xs tabular-nums">{fmtTimeUTC(signal.created_at || signal.created_ts)}</span>
           </div>
           {signal.closed_ts && (
             <div className="flex justify-between">
@@ -112,7 +106,7 @@ function SignalDetailDrawer({ signal, onClose }) {
         </div>
 
         <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] p-3 space-y-1">
-          <div className="text-[0.75rem] font-medium text-[var(--text-muted)]">Rule Trigger Reason</div>
+          <div className="text-[0.75rem] font-medium text-[var(--text-muted)]">Trigger Reason</div>
           <div className="text-[0.875rem] text-[var(--text)] leading-relaxed">{signal.reason || '—'}</div>
         </div>
       </aside>
@@ -122,20 +116,20 @@ function SignalDetailDrawer({ signal, onClose }) {
 
 export default function SignalLedger({ signals = [], loading = false, onLoadMore, hasMore = false }) {
   const [statusFilter, setStatusFilter] = useState('all')
-  const [setupFilter, setSetupFilter] = useState('all')
+  const [strategyFilter, setStrategyFilter] = useState('all')
   const [sessionFilter, setSessionFilter] = useState('all')
   const [sortBy, setSortBy] = useState('latest')
   const [selectedSignal, setSelectedSignal] = useState(null)
   const [scrollTop, setScrollTop] = useState(0)
 
   const statuses = useMemo(() => [...new Set(signals.map((s) => s.status).filter(Boolean))], [signals])
-  const setups = useMemo(() => [...new Set(signals.map((s) => s.setup_type).filter(Boolean))], [signals])
+  const strategies = useMemo(() => [...new Set(signals.map((s) => s.strategy || s.setup_type).filter(Boolean))], [signals])
   const sessions = useMemo(() => [...new Set(signals.map((s) => s.session).filter(Boolean))], [signals])
 
   const rows = useMemo(() => {
     let list = signals.map((s, i) => ({ ...s, _i: i }))
     if (statusFilter !== 'all') list = list.filter((s) => s.status === statusFilter)
-    if (setupFilter !== 'all') list = list.filter((s) => s.setup_type === setupFilter)
+    if (strategyFilter !== 'all') list = list.filter((s) => (s.strategy || s.setup_type) === strategyFilter)
     if (sessionFilter !== 'all') list = list.filter((s) => s.session === sessionFilter)
 
     if (sortBy === 'oldest') list.sort((a, b) => (a.created_ts || 0) - (b.created_ts || 0))
@@ -143,9 +137,8 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
     else if (sortBy === 'worst_r') list.sort((a, b) => (a.realized_r ?? 999) - (b.realized_r ?? 999))
     else list.sort((a, b) => (b.created_ts || 0) - (a.created_ts || 0))
     return list
-  }, [signals, statusFilter, setupFilter, sessionFilter, sortBy])
+  }, [signals, statusFilter, strategyFilter, sessionFilter, sortBy])
 
-  // Virtualize desktop table body when rows exceed 100
   const useVirtual = rows.length > 100
   const visibleCount = Math.ceil(VIEWPORT_H / ROW_HEIGHT) + 6
   const startIdx = useVirtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 3) : 0
@@ -158,7 +151,7 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
 
   const clearFilters = () => {
     setStatusFilter('all')
-    setSetupFilter('all')
+    setStrategyFilter('all')
     setSessionFilter('all')
     setSortBy('latest')
   }
@@ -167,9 +160,9 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
     <Card className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
         <div>
-          <h2 className="text-[1.25rem] font-semibold text-[var(--text)]">Signal Ledger</h2>
+          <h2 className="text-[1.25rem] font-semibold text-[var(--text)]">EUR/USD Signal History</h2>
           <p className="text-[0.75rem] text-[var(--text-muted)]">
-            Persisted history · Click any signal for full price levels &amp; metadata
+            Persisted in eurusd_signals · Click any row for 5-decimal levels, pips, score, and lot size
           </p>
         </div>
         {hasMore && (
@@ -187,7 +180,7 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
         shown={rows.length}
         total={signals.length}
         onClear={clearFilters}
-        onExport={() => downloadCSV('smc-signals.csv', rows.map(({ _i, ...r }) => r))}
+        onExport={() => downloadCSV('eurusd-signals.csv', rows.map(({ _i, ...r }) => r))}
       >
         <Select
           label="Status"
@@ -196,10 +189,10 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
           options={[{ value: 'all', label: 'All' }, ...statuses.map((s) => ({ value: s, label: s }))]}
         />
         <Select
-          label="Setup"
-          value={setupFilter}
-          onChange={setSetupFilter}
-          options={[{ value: 'all', label: 'All' }, ...setups.map((s) => ({ value: s, label: s }))]}
+          label="Strategy"
+          value={strategyFilter}
+          onChange={setStrategyFilter}
+          options={[{ value: 'all', label: 'All' }, ...strategies.map((s) => ({ value: s, label: s }))]}
         />
         <Select
           label="Session"
@@ -222,16 +215,15 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
 
       {rows.length === 0 ? (
         <EmptyState
-          title={signals.length === 0 ? 'No signals recorded yet' : 'No signals match your filters'}
+          title={signals.length === 0 ? 'No EUR/USD signals recorded yet' : 'No signals match your filters'}
           description={
             signals.length === 0
-              ? 'Signals emitted by the live scanner appear here and persist to signals.json and MongoDB.'
+              ? 'Signals emitted by the live EUR/USD scanner appear here and persist to eurusd_signals.'
               : 'Reset filters to inspect the full signal log.'
           }
         />
       ) : (
         <>
-          {/* Mobile stacked cards */}
           <div className="md:hidden space-y-2.5">
             {rows.slice(0, 100).map((s) => {
               const dir = directionMeta(s.direction)
@@ -252,24 +244,23 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
                     <span className={`font-mono text-[0.875rem] font-semibold tabular-nums ${
                       !hasR ? 'text-[var(--text-muted)]' : rNum >= 0 ? 'text-[var(--long-text)]' : 'text-[var(--short-text)]'
                     }`}>
-                      {hasR ? `${rNum >= 0 ? '✓ ' : '✕ '}${fmtR(rNum)}` : '—'}
+                      {hasR ? `${fmtPips(s.realized_pips, true)} · ${fmtR(rNum)}` : `Score ${s.score ?? '—'}`}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[0.75rem] text-[var(--text-muted)] font-mono tabular-nums">
-                    <span>{s.setup_type || 'SMC'} · {s.session || 'UTC'}</span>
-                    <span>{fmtTimeUTC(s.created_iso || s.created_ts)}</span>
+                    <span>{s.strategy || s.setup_type || 'Strategy'} · {s.session || 'UTC'}</span>
+                    <span>{fmtTimeUTC(s.created_at || s.created_ts)}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 font-mono text-[0.75rem] tabular-nums pt-1 border-t border-[var(--border)]">
-                    <div><span className="text-[var(--text-muted)]">En </span>{money(s.entry_price, 0)}</div>
-                    <div className="text-[var(--short-text)]">SL {money(s.stop_loss, 0)}</div>
-                    <div className="text-[var(--long-text)]">TP1 {money(s.tp1, 0)}</div>
+                    <div><span className="text-[var(--text-muted)]">En </span>{fxPrice(s.entry ?? s.entry_price)}</div>
+                    <div className="text-[var(--short-text)]">SL {fxPrice(s.sl ?? s.stop_loss)}</div>
+                    <div className="text-[var(--long-text)]">TP1 {fxPrice(s.tp1)}</div>
                   </div>
                 </button>
               )
             })}
           </div>
 
-          {/* Desktop virtualized table */}
           <div
             className="hidden md:block overflow-x-auto overflow-y-auto rounded-[12px] border border-[var(--border)]"
             style={{ maxHeight: VIEWPORT_H }}
@@ -281,11 +272,11 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
                   <th className="p-3 font-medium">Status</th>
                   <th className="p-3 font-medium">Time (UTC)</th>
                   <th className="p-3 font-medium">Dir</th>
-                  <th className="p-3 font-medium">Setup · Session</th>
+                  <th className="p-3 font-medium">Strategy · Score</th>
                   <th className="p-3 font-medium">Entry</th>
-                  <th className="p-3 font-medium">SL</th>
+                  <th className="p-3 font-medium">SL (Pips)</th>
                   <th className="p-3 font-medium">TP1 / TP2</th>
-                  <th className="p-3 font-medium text-right">Net R</th>
+                  <th className="p-3 font-medium text-right">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
@@ -306,16 +297,18 @@ export default function SignalLedger({ signals = [], loading = false, onLoadMore
                       style={useVirtual ? { height: ROW_HEIGHT } : undefined}
                     >
                       <td className="p-3"><StatusPill status={s.status} /></td>
-                      <td className="p-3 text-[var(--text-muted)] whitespace-nowrap">{fmtTimeUTC(s.created_iso || s.created_ts)}</td>
+                      <td className="p-3 text-[var(--text-muted)] whitespace-nowrap">{fmtTimeUTC(s.created_at || s.created_ts)}</td>
                       <td className={`p-3 font-semibold whitespace-nowrap ${dir.textClass}`}>{dir.label}</td>
-                      <td className="p-3 whitespace-nowrap">{s.setup_type || '—'} · {s.session || '—'}</td>
-                      <td className="p-3">{money(s.entry_price)}</td>
-                      <td className="p-3 text-[var(--short-text)]">{money(s.stop_loss)}</td>
-                      <td className="p-3 text-[var(--long-text)] whitespace-nowrap">{money(s.tp1)} / {money(s.tp2)}</td>
+                      <td className="p-3 whitespace-nowrap">{s.strategy || s.setup_type || '—'} · {s.score ?? '—'}</td>
+                      <td className="p-3">{fxPrice(s.entry ?? s.entry_price)}</td>
+                      <td className="p-3 text-[var(--short-text)] whitespace-nowrap">
+                        {fxPrice(s.sl ?? s.stop_loss)} ({Number(s.sl_pips || 0).toFixed(1)}p)
+                      </td>
+                      <td className="p-3 text-[var(--long-text)] whitespace-nowrap">{fxPrice(s.tp1)} / {fxPrice(s.tp2)}</td>
                       <td className={`p-3 text-right font-semibold whitespace-nowrap ${
                         !hasR ? 'text-[var(--text-muted)]' : rNum >= 0 ? 'text-[var(--long-text)]' : 'text-[var(--short-text)]'
                       }`}>
-                        {hasR ? `${rNum >= 0 ? '✓ ' : '✕ '}${fmtR(rNum)}` : '—'}
+                        {hasR ? `${fmtPips(s.realized_pips, true)} (${fmtR(rNum)})` : '—'}
                       </td>
                     </tr>
                   )

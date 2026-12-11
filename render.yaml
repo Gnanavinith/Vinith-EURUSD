@@ -1,48 +1,49 @@
 services:
   - type: web
-    name: complete-trade-auto-backend
+    name: complete-trade-auto-eurusd-backend
     env: python
     region: oregon
     plan: free
     rootDir: Server
+    healthCheckPath: /health
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
       - key: EXECUTION_ENABLED
-        value: "false"
-      - key: SHOW_DELTA_BALANCE
-        value: "false"
-      - key: MANUAL_AMOUNT
-        value: "1000"
-      - key: MANUAL_AMOUNT_CURRENCY
-        value: INR
-      - key: DELTA_ENV
-        value: production
-      - key: LIVE_TRADING
         value: "false"
       - key: PAPER_MODE
         value: "true"
       - key: TRADING_SYMBOL
-        value: BTCUSD
+        value: "EUR/USD"
+      - key: SIGNAL_TIMEFRAME
+        value: "15min"
+      - key: ACCOUNT_BALANCE_USD
+        value: "6000"
+      - key: RISK_PER_TRADE_PCT
+        value: "1.0"
+      - key: SPREAD_PIPS
+        value: "1.0"
       - key: MONGODB_DB_NAME
         value: complete_trade_auto
-      - key: MONGODB_SIGNALS_COLLECTION
-        value: signals
-      - key: MONGODB_TRADES_COLLECTION
-        value: trades
-      - key: MONGODB_EQUITY_COLLECTION
-        value: equity_logs
-      - key: MONGODB_SUBSCRIBERS_COLLECTION
-        value: btc_telegram_subscribers
-      - key: SIGNAL_TIMEFRAME
-        value: 15m
+      - key: MONGODB_EURUSD_CANDLES_COLLECTION
+        value: eurusd_candles
+      - key: MONGODB_EURUSD_SIGNALS_COLLECTION
+        value: eurusd_signals
+      - key: MONGODB_EURUSD_STATS_COLLECTION
+        value: eurusd_stats
+      - key: MONGODB_EURUSD_STATE_COLLECTION
+        value: eurusd_state
+      - key: MONGODB_EURUSD_SUBSCRIBERS_COLLECTION
+        value: eurusd_telegram_subscribers
       - key: GEMINI_MODEL
         value: gemini-3.1-flash-lite
+      - key: CLIENT_ORIGIN
+        sync: false
       - key: MONGODB_URI
         sync: false
-      - key: DELTA_API_KEY
-        sync: false
-      - key: DELTA_API_SECRET
+      - key: TWELVEDATA_API_KEY
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false

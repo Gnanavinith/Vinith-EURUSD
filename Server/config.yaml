@@ -1,0 +1,173 @@
+# EUR/USD Phase 1 Signal-Only Configuration
+# Credentials (TWELVEDATA_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, MONGODB_URI)
+# MUST be provided via environment variables / .env only.
+
+instrument:
+  symbol: "EUR/USD"
+  display_symbol: "EURUSD"
+  pip_size: 0.0001
+  price_decimals: 5
+  spread_pips: 1.0
+  slippage_pips: 0.2
+  pip_value_per_lot_usd: 10.0
+
+twelvedata:
+  base_url: "https://api.twelvedata.com"
+  timezone: "UTC"
+  outputsize: 300
+  request_timeout_sec: 12
+  daily_credit_limit: 800
+  minute_credit_limit: 8
+  daily_budget_pct: 0.80        # Refuse calls exceeding 80% of daily limit (640/day)
+  min_call_interval_sec: 8.0    # Stagger API calls at least 8 seconds apart
+  active_price_poll_sec: 120    # Poll /price at most every 2 minutes while signal active
+  daily_price_call_cap: 300     # Cap /price calls per UTC day
+  candle_close_buffer_sec: 10   # Wait 10s after bar close before requesting
+  intervals:
+    - "15min"
+    - "1h"
+    - "4h"
+    - "1day"
+  market_hours:
+    skip_weekend_closure: true
+    friday_close_utc: "22:00"
+    sunday_open_utc: "22:00"
+    holidays_utc: []            # Optional YYYY-MM-DD strings (e.g. ["2026-12-25"])
+
+risk:
+  account_balance_usd: 6000.0   # Reference account size for lot calculation
+  default_risk_pct: 1.0         # 1.0% risk at confluence score >= 80
+  reduced_risk_pct: 0.5         # 0.5% risk at confluence score 60-79
+  min_rr_ratio: 1.5
+  preferred_rr_ratio: 2.0
+  tp1_fraction: 0.5
+
+global_rules:
+  execution_enabled: false      # Phase 1 hard-lock: NEVER place orders
+  paper_mode: true
+  primary_timeframe: "15min"
+  london_session_utc:
+    start: "07:00"
+    end: "16:00"
+  ny_session_utc:
+    start: "12:00"
+    end: "21:00"
+  overlap_session_utc:
+    start: "12:00"
+    end: "16:00"
+  enforce_htf_bias: true
+  allow_counter_trend_mean_reversion: true
+  min_confluence_score: 60
+  high_conviction_score: 80
+  max_signals_per_day: 2
+  max_active_signals: 1
+  stop_after_consecutive_sl: 2
+  signal_expiry_candles: 8
+  signal_cooldown_candles: 2
+  daily_summary_utc: "21:00"
+  news_blackout_minutes: 30
+  news_blackout_events:
+    # Format: date (YYYY-MM-DD), time (HH:MM UTC), label
+    - date: "2026-12-16"
+      time: "13:30"
+      label: "US CPI"
+    - date: "2026-12-16"
+      time: "19:00"
+      label: "FOMC Rate Decision"
+    - date: "2026-12-17"
+      time: "13:15"
+      label: "ECB Rate Decision"
+    - date: "2027-01-08"
+      time: "13:30"
+      label: "US NFP"
+
+strategies:
+  london_breakout:
+    enabled: true
+    timeframe: "15min"
+    timezone: "Europe/London"
+    box_mode: "asian"           # "asian" (00:00-07:00 UTC) or "pre_open" (05:00-08:00 London)
+    asian_start_utc: "00:00"
+    asian_end_utc: "07:00"
+    pre_open_start_london: "05:00"
+    pre_open_end_london: "08:00"
+    trade_start_london: "08:00"
+    trade_end_london: "11:00"
+    breakout_buffer_pips: 2.0
+    min_range_pips: 12.0
+    max_range_pips: 45.0
+    sl_mode: "opposite"         # "opposite" or "mid"
+    tp1_range_mult: 1.0
+    tp2_range_mult: 2.0
+    retest_mode: false
+    max_trades_per_day: 1
+
+  ema_pullback:
+    enabled: true
+    timeframe: "15min"
+    htf_timeframe: "1h"
+    ema_fast: 9
+    ema_slow: 21
+    htf_ema_fast: 50
+    htf_ema_slow: 200
+    pullback_tolerance_pips: 3.0
+    sl_atr_buffer: 0.25
+    tp_rr: 2.0
+    min_htf_ema_sep_pips: 5.0
+    min_htf_slope_pips: 1.5
+    max_ema21_crosses_20: 3
+
+  rsi_bb_reversion:
+    enabled: true
+    timeframe: "15min"
+    max_adx: 20.0
+    rsi_period: 14
+    rsi_oversold: 30.0
+    rsi_overbought: 70.0
+    bb_period: 20
+    bb_std: 2.0
+    sl_atr_buffer: 0.25
+    allow_counter_trend: true
+
+  pivot_round:
+    enabled: true
+    timeframe: "15min"
+    round_step_pips: 50.0
+    touch_tolerance_pips: 3.0
+    min_wick_body_ratio: 0.5
+    london_open_mode: true
+    break_retest_mode: true
+    sl_pips_buffer: 4.0
+
+  macd_ema:
+    enabled: true
+    timeframe: "1h"
+    fast_period: 12
+    slow_period: 26
+    signal_period: 9
+    ema_trend_period: 50
+    sl_atr_mult: 1.5
+    tp_rr: 2.0
+
+  smc:
+    enabled: true
+    timeframe: "15min"
+    swing_length: 5
+    equal_level_tol_pips: 2.0
+    sweep_lookback_bars: 16
+    sl_buffer_pips: 1.0
+    min_rr_ratio: 2.0
+    preferred_rr_ratio: 3.0
+    sessions_only: true
+
+  harmonics:
+    enabled: false              # Optional module, OFF by default
+    timeframe: "15min"
+    swing_length: 5
+    ratio_tolerance: 0.06
+    patterns:
+      - "Gartley"
+      - "Bat"
+      - "Butterfly"
+      - "Crab"
+      - "Cypher"

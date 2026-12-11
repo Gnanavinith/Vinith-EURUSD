@@ -1,53 +1,63 @@
 """
-Main FastAPI application for Complete Trade Auto — Phase 1: Signal-Only Mode (BTC Only).
-Analyses Delta Exchange India read-only BTCUSD market data via SMC,
-logs signals + performance stats, pushes updates via WebSocket, and sends Telegram alerts.
-Order placement is hard-disabled via EXECUTION_ENABLED=false.
+Main FastAPI application for EUR/USD Forex Signal-Only Engine (Phase 1).
+- Uses Twelve Data read-only EUR/USD candles (15min, 1h, 4h, 1day) at candle close.
+- Never executes orders (EXECUTION_ENABLED=false hard-enforced; zero order functions).
+- Persists to separate MongoDB collections (eurusd_candles, eurusd_signals, eurusd_stats, eurusd_state).
 """
+from __future__ import annotations
+
 import os
 import sys
 
-# Ensure 'Server' root is in sys.path regardless of execution directory
 _server_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _server_dir not in sys.path:
     sys.path.insert(0, _server_dir)
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import time
 from contextlib import asynccontextmanager
+from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from app.backtest import EurUsdBacktester
 from app.config import config
-from app.delta_client import make_delta_client
-from app.signal_engine import SignalOnlyEngine
-from app.backtest import Backtester, compute_cost_diagnostics
-from app.telegram import telegram_notifier
 from app.db import (
-    connect_mongo,
     close_mongo,
-    save_signal_to_db,
+    connect_mongo,
+    get_candles_from_db,
+    get_daily_stats_from_db,
     get_signals_from_db,
-    upsert_telegram_subscriber,
-    remove_telegram_subscriber,
+    get_state_from_db,
     get_telegram_subscribers,
+    remove_telegram_subscriber,
+    save_candles_to_db,
+    save_daily_stat_to_db,
+    save_signal_to_db,
+    save_state_to_db,
+    upsert_telegram_subscriber,
 )
+from app.indicators import adx, ema, rsi
+from app.regime import detect_regime
+from app.signal_engine import EurUsdSignalEngine
+from app.telegram import telegram_notifier
+from app.twelvedata_client import TwelveDataClient, canonical_interval, is_forex_market_open
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("main")
 
-# Force paper/read-only client in Phase 1
-client = make_delta_client(config.delta)
-signal_engine = SignalOnlyEngine(config, client)
+td_client = TwelveDataClient(config.twelvedata, symbol=config.instrument.symbol)
+signal_engine = EurUsdSignalEngine(cfg=config, client=td_client, notifier=telegram_notifier)
 
 log.info(
-    "Phase 1 Signal-Only Mode active | Delta env=%s base_url=%s execution_enabled=%s telegram_configured=%s",
-    config.delta.env,
-    config.delta.base_url,
+    "Phase 1 Signal-Only Mode active | symbol=%s execution_enabled=%s paper_mode=%s telegram_configured=%s",
+    config.instrument.symbol,
     config.execution_enabled,
+    config.paper_mode,
     telegram_notifier.is_configured(),
 )
 
@@ -55,9 +65,10 @@ _ws_clients: list[WebSocket] = []
 engine_task: asyncio.Task | None = None
 _started_at: float = time.time()
 _last_cycle_at: float | None = None
+_last_heartbeat_at: float | None = None
 
 
-async def _persist_if_signal(cycle_result: dict):
+async def _persist_cycle_outputs(cycle_result: dict) -> None:
     sig = cycle_result.get("signal")
     if sig and cycle_result.get("action") in (
         "new_signal",
@@ -70,26 +81,87 @@ async def _persist_if_signal(cycle_result: dict):
     ):
         await save_signal_to_db(sig)
 
+    await save_state_to_db("engine_state", signal_engine.export_state())
+    await save_state_to_db("credit_budget", td_client.budget.snapshot())
+
+
+async def _sync_cached_candles_to_db() -> None:
+    for iv in config.twelvedata.intervals:
+        df = td_client.load_cached_candles(iv)
+        if not df.empty:
+            await save_candles_to_db(
+                config.instrument.symbol,
+                canonical_interval(iv),
+                df.tail(50).to_dict(orient="records"),
+            )
+
 
 async def signal_loop():
-    log.info("Starting SignalOnlyEngine background loop (read-only BTCUSD)...")
-    try:
-        signal_engine.initialize()
-    except Exception as e:
-        log.error("Signal engine initialization error: %s", e)
+    """
+    Credit-budget-safe background scheduler:
+    - Wakes every 30s to check UTC clock without making API calls.
+    - Skips weekend/holiday forex market closure cleanly.
+    - Fetches candle series ONLY at closed bar boundaries (15m/1h/4h/1day).
+    - Polls /price at most every 2 minutes ONLY while an active/pending signal exists.
+    - Dispatches daily summary at 21:00 UTC.
+    """
+    log.info("Starting EurUsdSignalEngine smart scheduler loop...")
+    signal_engine.initialize()
+    await asyncio.sleep(1)
 
     while True:
         try:
-            cycle_result = signal_engine.run_cycle()
-            global _last_cycle_at
-            _last_cycle_at = time.time()
-            log.info("Signal cycle: action=%s reason=%s", cycle_result.get("action"), cycle_result.get("reason", ""))
-            await _persist_if_signal(cycle_result)
-            await _broadcast({"type": "signal_update", "result": cycle_result})
+            global _last_cycle_at, _last_heartbeat_at
+            _last_heartbeat_at = time.time()
+            now_dt = datetime.now(timezone.utc)
+            market_open, market_reason = is_forex_market_open(now_dt, config.twelvedata)
+            active_sig = signal_engine.signal_logger.get_active_signal()
+
+            should_run = False
+            if market_open:
+                if td_client.is_interval_due("15min"):
+                    should_run = True
+                elif active_sig is not None and td_client.budget.can_poll_price(config.twelvedata.active_price_poll_sec):
+                    should_run = True
+
+            if not market_open:
+                _last_cycle_at = time.time()
+                signal_engine.last_diagnostic = {
+                    "timestamp": int(_last_cycle_at),
+                    "price": signal_engine.last_price,
+                    "market_status": market_reason,
+                    "reason": f"Forex market closed ({market_reason})",
+                }
+            elif should_run:
+                cycle_result = await asyncio.to_thread(signal_engine.run_cycle)
+                _last_cycle_at = time.time()
+                log.info(
+                    "Signal cycle: action=%s reason=%s",
+                    cycle_result.get("action"),
+                    cycle_result.get("reason", ""),
+                )
+                await _persist_cycle_outputs(cycle_result)
+                await _sync_cached_candles_to_db()
+                await _broadcast({"type": "signal_update", "result": cycle_result})
+            elif _last_cycle_at is None:
+                # Initial warm hydration from cache on boot (0 API credits if cached)
+                df_cached = td_client.load_cached_candles("15min")
+                if not df_cached.empty:
+                    signal_engine.last_price = round(float(df_cached["close"].iloc[-1]), 5)
+                _last_cycle_at = time.time()
+
+            # Check 21:00 UTC daily summary
+            summary = await asyncio.to_thread(signal_engine.maybe_send_daily_summary)
+            if summary is not None:
+                await save_daily_stat_to_db(summary)
+
+        except asyncio.CancelledError:
+            log.info("Signal loop cancelled; shutting down gracefully.")
+            raise
         except Exception as e:
             log.error("Error in signal loop: %s", e)
 
-        await asyncio.sleep(60)
+        await asyncio.sleep(30)
 
 
 async def _broadcast(payload: dict):
@@ -107,7 +179,8 @@ async def _broadcast(payload: dict):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_mongo()
-    # Hydrate local signal logger from MongoDB if available
+
+    # 1. Hydrate signals from MongoDB
     try:
         db_sigs = await get_signals_from_db(200)
         existing_ids = {s.get("id") for s in signal_engine.signal_logger.list_signals(500)}
@@ -117,7 +190,29 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("Could not hydrate signals from MongoDB: %s", e)
 
-    # Hydrate Telegram subscribers from MongoDB & ensure env seed IDs are persisted
+    # 2. Hydrate cached candles from MongoDB so restart does not refetch history
+    try:
+        for iv in config.twelvedata.intervals:
+            canon = canonical_interval(iv)
+            local_df = td_client.load_cached_candles(canon)
+            if local_df.empty:
+                db_rows = await get_candles_from_db(config.instrument.symbol, canon, limit=300)
+                if db_rows:
+                    import pandas as pd
+                    td_client.save_cached_candles(canon, pd.DataFrame(db_rows))
+                    log.info("Hydrated %d %s candles from MongoDB.", len(db_rows), canon)
+    except Exception as e:
+        log.warning("Could not hydrate candles from MongoDB: %s", e)
+
+    # 3. Hydrate engine & credit state from MongoDB
+    try:
+        eng_state = await get_state_from_db("engine_state")
+        if eng_state:
+            signal_engine.hydrate_state(eng_state)
+    except Exception as e:
+        log.warning("Could not hydrate engine state from MongoDB: %s", e)
+
+    # 4. Hydrate Telegram subscribers
     try:
         db_subs = await get_telegram_subscribers()
         telegram_notifier.merge_subscribers([s.get("chat_id") for s in db_subs if s.get("chat_id")])
@@ -128,27 +223,36 @@ async def lifespan(app: FastAPI):
 
     global engine_task
     engine_task = asyncio.create_task(signal_loop())
-    yield
-    if engine_task:
-        engine_task.cancel()
-    await close_mongo()
+    try:
+        yield
+    finally:
+        if engine_task:
+            engine_task.cancel()
+            try:
+                await engine_task
+            except asyncio.CancelledError:
+                pass
+        await close_mongo()
 
 
-app = FastAPI(title="Complete Trade Auto — Phase 1 Signal-Only SMC Engine", lifespan=lifespan)
+_cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "http://localhost:3000",
+    "https://complete-trade-auto-eurusd-backend.onrender.com",
+]
+_extra_origin = os.getenv("CLIENT_ORIGIN", "").strip()
+if _extra_origin:
+    _cors_origins.extend([o.strip() for o in _extra_origin.split(",") if o.strip()])
+
+app = FastAPI(title="EUR/USD Signal-Only Forex Engine (Phase 1)", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-        "http://localhost:3000",
-        "https://complete-trade-auto.onrender.com",
-        "https://cerulean-pastelito-d34ce8.netlify.app",
-        "*",
-    ],
+    allow_origins=_cors_origins,
     allow_origin_regex=r"https://.*\.netlify\.app|https://.*\.onrender\.com",
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -162,19 +266,16 @@ def privacy_policy():
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Privacy Policy - Complete Trade Auto</title>
+        <title>Privacy Policy - EUR/USD Forex Signal Engine</title>
         <style>
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 800px; margin: 40px auto; padding: 0 20px; background: #f9fafb; }
-            .container { background: #fff; padding: 40px; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-            h1 { font-size: 28px; margin-bottom: 8px; color: #111; }
-            h2 { font-size: 18px; margin-top: 24px; color: #1f2937; }
-            p, li { font-size: 14px; color: #4b5563; }
+            .container { background: #fff; padding: 40px; border: 1px solid #e5e7eb; border-radius: 8px; }
         </style>
     </head>
     <body>
         <div class="container">
             <h1>Privacy Policy</h1>
-            <p>Welcome to <strong>Complete Trade Auto</strong>. In Phase 1 (Signal-Only Mode), the system uses read-only BTC market data to deliver SMC trade signals via Telegram and the web dashboard without executing any exchange orders.</p>
+            <p>In Phase 1 (Signal-Only Mode), this service analyzes read-only EUR/USD market data from Twelve Data and delivers educational trade signals via Telegram and the web dashboard without executing any orders.</p>
         </div>
     </body>
     </html>
@@ -186,29 +287,30 @@ def privacy_policy():
 async def health():
     now = time.time()
     loop_stopped = engine_task is not None and engine_task.done()
-    stale_cycle = (
-        (_last_cycle_at is not None and (now - _last_cycle_at) > 1200)
-        or (engine_task is not None and _last_cycle_at is None and (now - _started_at) > 1200)
+    hb = _last_heartbeat_at or _last_cycle_at
+    stale_loop = (
+        (hb is not None and (now - hb) > 300)
+        or (engine_task is not None and hb is None and (now - _started_at) > 300)
     )
-    if loop_stopped or stale_cycle:
+    if loop_stopped or stale_loop:
         return JSONResponse(
             status_code=503,
             content={
                 "status": "stalled",
                 "mode": "SIGNAL_ONLY",
-                "execution_enabled": config.execution_enabled,
+                "execution_enabled": False,
                 "loop_stopped": loop_stopped,
-                "seconds_since_last_cycle": round(now - (_last_cycle_at or _started_at), 1),
+                "seconds_since_heartbeat": round(now - (hb or _started_at), 1),
             },
         )
     return {
         "status": "ok",
         "mode": "SIGNAL_ONLY",
-        "execution_enabled": config.execution_enabled,
-        "env": config.delta.env,
-        "symbol": signal_engine.btc_symbol,
+        "execution_enabled": False,
+        "symbol": config.instrument.symbol,
         "telegram_configured": telegram_notifier.is_configured(),
         "seconds_since_last_cycle": round(now - _last_cycle_at, 1) if _last_cycle_at else None,
+        "seconds_since_heartbeat": round(now - _last_heartbeat_at, 1) if _last_heartbeat_at else None,
     }
 
 
@@ -217,35 +319,8 @@ def get_status():
     active_signal = signal_engine.signal_logger.get_active_signal()
     latest_signal = signal_engine.signal_logger.get_latest_signal()
     stats = signal_engine.signal_logger.compute_stats()
-
-    manual_amt = float(os.getenv("MANUAL_AMOUNT", config.manual_amount))
-    manual_ccy = os.getenv("MANUAL_AMOUNT_CURRENCY", config.manual_amount_currency).strip().upper() or "INR"
-    account_balance = {
-        "source": "env_manual",
-        "amount": manual_amt,
-        "currency": manual_ccy,
-        "usd": manual_amt if manual_ccy == "USD" else config.reference_balance_usd,
-        "inr": manual_amt if manual_ccy == "INR" else config.reference_balance_inr,
-    }
-    if config.show_delta_balance and config.delta.api_key and config.delta.api_secret:
-        try:
-            bals = client.get_wallet_balances()
-            usd_bal = next(
-                (b for b in bals if (b.get("asset_symbol") or b.get("asset") or "").upper() in ("USD", "USDT", "USDC")),
-                None,
-            )
-            if usd_bal is not None:
-                usd_val = round(float(usd_bal.get("balance", 0.0)), 4)
-                inr_val = round(float(usd_bal.get("balance_inr", 0.0)), 2)
-                account_balance = {
-                    "source": "delta_live",
-                    "amount": usd_val,
-                    "currency": "USD",
-                    "usd": usd_val,
-                    "inr": inr_val,
-                }
-        except Exception:
-            pass
+    budget = td_client.budget.snapshot()
+    market_open, market_reason = is_forex_market_open(datetime.now(timezone.utc), config.twelvedata)
 
     target_sig = active_signal or latest_signal
     bucket_estimate = None
@@ -257,59 +332,84 @@ def get_status():
 
     return {
         "mode": "SIGNAL_ONLY",
-        "execution_enabled": config.execution_enabled,
-        "symbol": signal_engine.btc_symbol,
+        "execution_enabled": False,
+        "paper_mode": config.paper_mode,
+        "symbol": config.instrument.symbol,
+        "display_symbol": config.instrument.display_symbol,
         "price": signal_engine.last_price,
+        "market_open": market_open,
+        "market_status": market_reason,
+        "last_cycle_at": _last_cycle_at,
+        "last_cycle_iso": datetime.fromtimestamp(_last_cycle_at, tz=timezone.utc).isoformat() if _last_cycle_at else None,
+        "seconds_since_last_cycle": round(time.time() - _last_cycle_at, 1) if _last_cycle_at else None,
+        "credits_used_today": budget["credits_today"],
+        "credits_daily_limit": budget["daily_limit"],
+        "credits_safe_cap": budget["daily_soft_cap"],
+        "credit_budget": budget,
         "active_signal": active_signal,
         "latest_signal": latest_signal,
         "bucket_estimate": bucket_estimate,
         "stats": stats,
-        "smc": signal_engine.smc_strategy.last_signal.to_dict() if signal_engine.smc_strategy.last_signal else None,
         "diagnostic": signal_engine.last_diagnostic,
         "telegram_configured": telegram_notifier.is_configured(),
         "cooldown_until_ts": signal_engine.last_cooldown_until_ts,
-        "seconds_since_last_cycle": round(time.time() - _last_cycle_at, 1) if _last_cycle_at else None,
-        "account_balance": account_balance,
+        "engine_state": signal_engine.export_state(),
     }
 
 
 @app.get("/config")
 def get_config():
-    """Return active Phase 1 Signal-Only SMC configuration (no martingale, execution disabled)."""
+    """Return active Phase 1 EUR/USD Signal-Only configuration."""
     return {
         "mode": "SIGNAL_ONLY",
-        "execution_enabled": config.execution_enabled,
-        "signal": {
-            "symbol": signal_engine.btc_symbol,
-            "timeframe": config.strategy.timeframe,
-            "ema_fast": 9,
-            "ema_slow": 21,
-            "ema_filter": config.strategy.smc_ema_filter,
+        "execution_enabled": False,
+        "paper_mode": config.paper_mode,
+        "instrument": {
+            "symbol": config.instrument.symbol,
+            "display_symbol": config.instrument.display_symbol,
+            "pip_size": config.instrument.pip_size,
+            "price_decimals": config.instrument.price_decimals,
+            "spread_pips": config.instrument.spread_pips,
+            "slippage_pips": config.instrument.slippage_pips,
         },
-        "smc": {
-            "bias_timeframes": ["4H", "1H"],
-            "entry_timeframe": config.strategy.timeframe,
-            "entry_zones": ["FVG", "OB", "IFVG", "BREAKER"],
-            "entry_order_type": config.strategy.entry_order_type,
-            "tick_size": config.strategy.tick_size,
-            "limit_fill_ticks": config.strategy.limit_fill_ticks,
-            "stop_buffer_atr": config.strategy.smc_stop_buffer_atr,
-            "sessions_utc": [
-                f"{config.strategy.london_start_utc}-{config.strategy.london_end_utc} (London)",
-                f"{config.strategy.ny_start_utc}-{config.strategy.ny_end_utc} (New York)",
-            ],
-            "session_filter": config.strategy.smc_session_filter,
-            "news_filter": config.strategy.smc_news_filter,
+        "risk": {
+            "account_balance_usd": config.risk.account_balance_usd,
+            "default_risk_pct": config.risk.default_risk_pct,
+            "reduced_risk_pct": config.risk.reduced_risk_pct,
             "min_rr_ratio": config.risk.min_rr_ratio,
             "preferred_rr_ratio": config.risk.preferred_rr_ratio,
             "tp1_fraction": config.risk.tp1_fraction,
-            "risk_per_trade_pct": round(config.risk.risk_per_trade_pct * 100.0, 3),
-            "taker_fee_pct": config.risk.taker_fee_pct,
-            "maker_fee_pct": config.risk.maker_fee_pct,
-            "slippage_pct": config.risk.slippage_pct,
-            "max_cost_r": config.risk.max_cost_r,
-            "cooldown_bars": config.strategy.signal_cooldown_bars,
-            "expiry_bars": config.strategy.signal_expiry_bars,
+        },
+        "global_rules": {
+            "primary_timeframe": config.strategy.timeframe,
+            "sessions_utc": [
+                f"{config.strategy.london_start_utc}-{config.strategy.london_end_utc} (London)",
+                f"{config.strategy.ny_start_utc}-{config.strategy.ny_end_utc} (New York)",
+                f"{config.strategy.overlap_start_utc}-{config.strategy.overlap_end_utc} (Overlap)",
+            ],
+            "min_confluence_score": config.strategy.min_confluence_score,
+            "high_conviction_score": config.strategy.high_conviction_score,
+            "max_signals_per_day": config.strategy.max_signals_per_day,
+            "max_active_signals": config.strategy.max_active_signals,
+            "stop_after_consecutive_sl": config.strategy.stop_after_consecutive_sl,
+            "signal_expiry_candles": config.strategy.signal_expiry_candles,
+            "news_blackout_minutes": config.strategy.news_blackout_minutes,
+        },
+        "strategies": {
+            "london_breakout": config.strategy.london_breakout.enabled,
+            "ema_pullback": config.strategy.ema_pullback.enabled,
+            "rsi_bb_reversion": config.strategy.rsi_bb_reversion.enabled,
+            "pivot_round": config.strategy.pivot_round.enabled,
+            "macd_ema": config.strategy.macd_ema.enabled,
+            "smc": config.strategy.smc.enabled,
+            "harmonics": config.strategy.harmonics.enabled,
+        },
+        "twelvedata": {
+            "configured": bool(config.twelvedata.api_key),
+            "daily_limit": config.twelvedata.daily_credit_limit,
+            "daily_safe_cap": int(config.twelvedata.daily_credit_limit * config.twelvedata.daily_budget_pct),
+            "minute_limit": config.twelvedata.minute_credit_limit,
+            "intervals": config.twelvedata.intervals,
         },
         "telegram": {
             "configured": telegram_notifier.is_configured(),
@@ -317,38 +417,94 @@ def get_config():
             "has_chat_id": bool(telegram_notifier.chat_id),
             "subscriber_count": len(telegram_notifier.get_target_chat_ids()),
         },
-        "delta": {
-            "env": config.delta.env,
-            "base_url": config.delta.base_url,
-            "read_only": True,
-        },
+    }
+
+
+@app.get("/api/eurusd/signals")
+async def api_eurusd_signals(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    status: Optional[str] = Query(default=None),
+    strategy: Optional[str] = Query(default=None),
+):
+    """Paged EUR/USD signals endpoint."""
+    offset = (page - 1) * limit
+    items = signal_engine.signal_logger.list_signals(limit=limit, offset=offset, status=status, strategy=strategy)
+    total = signal_engine.signal_logger.count_signals(status=status, strategy=strategy)
+    total_pages = max(1, (total + limit - 1) // limit)
+    return {
+        "symbol": config.instrument.symbol,
+        "page": page,
+        "limit": limit,
+        "total": total,
+        "total_pages": total_pages,
+        "items": items,
+    }
+
+
+@app.get("/api/eurusd/stats")
+async def api_eurusd_stats():
+    """EUR/USD aggregate and daily stats plus credit budget usage."""
+    daily = await get_daily_stats_from_db(limit=30)
+    return {
+        "symbol": config.instrument.symbol,
+        "stats": signal_engine.signal_logger.compute_stats(),
+        "daily_stats": daily,
+        "credit_budget": td_client.budget.snapshot(),
+    }
+
+
+@app.get("/api/eurusd/candles")
+async def api_eurusd_candles(
+    interval: str = Query(default="15min", pattern="^(5min|15min|1h|4h|1day|5m|15m|1d)$"),
+    limit: int = Query(default=300, ge=10, le=1000),
+):
+    """Return cached closed EUR/USD OHLC candles (falls back to DB cache, then Twelve Data if needed)."""
+    canon = canonical_interval(interval)
+    df = td_client.load_cached_candles(canon)
+    if df.empty:
+        db_rows = await get_candles_from_db(config.instrument.symbol, canon, limit=limit)
+        if db_rows:
+            return {"symbol": config.instrument.symbol, "interval": canon, "count": len(db_rows), "candles": db_rows[-limit:]}
+        df = await asyncio.to_thread(td_client.get_candles, canon)
+        if not df.empty:
+            await save_candles_to_db(config.instrument.symbol, canon, df.tail(limit).to_dict(orient="records"))
+
+    records = df.tail(limit).to_dict(orient="records") if not df.empty else []
+    return {
+        "symbol": config.instrument.symbol,
+        "interval": canon,
+        "count": len(records),
+        "candles": records,
     }
 
 
 @app.get("/signals")
 def list_signals(limit: int = 100):
-    """Return persisted SMC signal history."""
+    """Compatibility list endpoint returning EUR/USD signal records."""
     return signal_engine.signal_logger.list_signals(limit=limit)
 
 
 @app.get("/signals/stats")
 def signal_stats():
-    """Return signal win rate, average RR, net R, and max drawdown stats."""
+    """Compatibility stats endpoint."""
     return signal_engine.signal_logger.compute_stats()
 
 
 @app.post("/signals/scan")
 async def scan_signals_now():
-    """Trigger an immediate read-only SMC market analysis cycle (never executes orders)."""
-    cycle_result = signal_engine.run_cycle()
-    await _persist_if_signal(cycle_result)
+    """Trigger an immediate read-only EUR/USD analysis cycle (never executes orders)."""
+    cycle_result = await asyncio.to_thread(signal_engine.run_cycle, False)
+    global _last_cycle_at
+    _last_cycle_at = time.time()
+    await _persist_cycle_outputs(cycle_result)
+    await _sync_cached_candles_to_db()
     await _broadcast({"type": "signal_update", "result": cycle_result})
     return cycle_result
 
 
 @app.post("/test-telegram")
-def test_telegram(message: str = "Complete Trade Auto (Phase 1 Signal-Only): Telegram bot connected!"):
-    """Send a test notification via Telegram Bot API."""
+def test_telegram(message: str = "EUR/USD Signal Engine (Phase 1): Telegram bot connected!"):
     success, detail = telegram_notifier.send_message(message)
     return {
         "success": success,
@@ -363,7 +519,6 @@ def test_telegram(message: str = "Complete Trade Auto (Phase 1 Signal-Only): Tel
 
 @app.get("/telegram/subscribers")
 async def list_telegram_subscribers():
-    """Return active Telegram subscribers (MongoDB + env seed + local fallback)."""
     db_subs = await get_telegram_subscribers()
     return {
         "target_chat_ids": telegram_notifier.get_target_chat_ids(),
@@ -374,7 +529,6 @@ async def list_telegram_subscribers():
 
 @app.post("/telegram/webhook")
 async def telegram_webhook(update: dict):
-    """Handle Telegram bot webhook updates: auto-subscribe on /start or group join, unsubscribe on /stop."""
     now_ts = int(time.time())
     msg = update.get("message") or update.get("edited_message") or update.get("channel_post") or {}
     chat = msg.get("chat") or {}
@@ -392,188 +546,110 @@ async def telegram_webhook(update: dict):
             "title": chat.get("title"),
             "subscribed_ts": now_ts,
         }
-
         if cmd == "/start":
             telegram_notifier.add_subscriber(chat_id)
             await upsert_telegram_subscriber(str(chat_id), meta)
             telegram_notifier.send_to_chat(
                 chat_id,
-                f"✅ Subscribed to Complete Trade Auto ({config.strategy.symbol}) signals.\nSend /stop anytime to unsubscribe.",
+                "✅ Subscribed to EUR/USD Forex Signals (Phase 1).\n"
+                "Send /stop anytime to unsubscribe.\n\n"
+                "Educational signals. Not investment advice. Past performance does not guarantee future results.",
             )
             return {"ok": True, "action": "subscribed", "chat_id": str(chat_id)}
 
         if cmd == "/stop":
             telegram_notifier.remove_subscriber(chat_id)
             await remove_telegram_subscriber(str(chat_id))
-            telegram_notifier.send_to_chat(
-                chat_id,
-                "🛑 Unsubscribed from signals. Send /start anytime to resubscribe.",
-            )
+            telegram_notifier.send_to_chat(chat_id, "🛑 Unsubscribed from EUR/USD signals. Send /start anytime to resubscribe.")
             return {"ok": True, "action": "unsubscribed", "chat_id": str(chat_id)}
-
-    member_upd = update.get("my_chat_member") or {}
-    m_chat = member_upd.get("chat") or {}
-    m_chat_id = m_chat.get("id")
-    new_status = str((member_upd.get("new_chat_member") or {}).get("status") or "").lower()
-    if m_chat_id is not None:
-        if new_status in ("member", "administrator"):
-            telegram_notifier.add_subscriber(m_chat_id)
-            await upsert_telegram_subscriber(
-                str(m_chat_id),
-                {
-                    "chat_type": m_chat.get("type"),
-                    "title": m_chat.get("title"),
-                    "subscribed_ts": now_ts,
-                },
-            )
-            telegram_notifier.send_to_chat(
-                m_chat_id,
-                f"✅ Complete Trade Auto ({config.strategy.symbol}) bot connected to this chat.",
-            )
-            return {"ok": True, "action": "subscribed_member", "chat_id": str(m_chat_id)}
-        if new_status in ("left", "kicked"):
-            telegram_notifier.remove_subscriber(m_chat_id)
-            await remove_telegram_subscriber(str(m_chat_id))
-            return {"ok": True, "action": "unsubscribed_member", "chat_id": str(m_chat_id)}
 
     return {"ok": True, "action": "ignored"}
 
 
 @app.get("/symbols")
 def symbols():
-    """Read-only BTCUSD price feed for chart/header display."""
-    price = signal_engine.last_price or 0.0
-    try:
-        df = client.get_candles(symbol=signal_engine.btc_symbol, resolution="15m", limit=5)
-        if not df.empty:
-            price = float(df["close"].iloc[-1])
-            signal_engine.last_price = price
-    except Exception:
-        pass
-
+    df_15m = td_client.load_cached_candles("15min")
+    price = signal_engine.last_price
+    if not df_15m.empty and price <= 0:
+        price = round(float(df_15m["close"].iloc[-1]), 5)
+        signal_engine.last_price = price
     active = signal_engine.signal_logger.get_active_signal()
-    return [{
-        "symbol": signal_engine.btc_symbol,
-        "price": price,
-        "active_signal": 1 if active else 0,
-    }]
+    return [
+        {
+            "symbol": config.instrument.symbol,
+            "display_symbol": config.instrument.display_symbol,
+            "price": price,
+            "active_signal": 1 if active else 0,
+        }
+    ]
 
 
 @app.get("/stats/buckets")
 def stats_buckets():
-    """Return hierarchical Bayesian bucket posteriors & credible intervals (read-only)."""
     if signal_engine.bucket_stats is None:
         return {"meta": {}, "buckets": {}}
     data = signal_engine.bucket_stats.to_dict()
-    return {
-        "meta": data.get("meta", {}),
-        "buckets": data.get("buckets", {}),
-    }
+    return {"meta": data.get("meta", {}), "buckets": data.get("buckets", {})}
 
 
 @app.get("/backtest")
 def run_backtest(
-    entry_order_type: str | None = Query(default=None, pattern="^(market|limit)$"),
-    max_cost_r: float | None = Query(default=None, ge=0.0, le=2.0),
-    timeframe: str | None = Query(default=None, pattern="^(15m|1h)$"),
-    limit: int = Query(default=500, ge=150, le=1500),
+    strategy: Optional[str] = Query(default=None),
+    spread_pips: Optional[float] = Query(default=None, ge=0.0, le=10.0),
+    slippage_pips: Optional[float] = Query(default=None, ge=0.0, le=10.0),
+    limit: int = Query(default=300, ge=80, le=1500),
 ):
-    """Run historical SMC walk-forward validation on read-only Delta candles."""
-    from dataclasses import replace
+    """Run zero-lookahead EUR/USD backtest on cached/downloaded Twelve Data candles."""
     try:
-        btc_id = client.get_btc_product_id()
-        btc_symbol = client._btc_symbol
-        tf = timeframe or config.strategy.timeframe
-        df_1h = client.get_candles(symbol=btc_symbol, resolution="1h", limit=max(240, limit if tf == "1h" else 200))
-        df_primary = df_1h if tf == "1h" else client.get_candles(symbol=btc_symbol, resolution="15m", limit=limit)
+        df_15m = td_client.load_cached_candles("15min")
+        if df_15m.empty:
+            df_15m = td_client.get_candles("15min")
+        if df_15m.empty:
+            return {"error": "No cached or fetched EUR/USD 15min candles available for backtesting."}
 
-        s_cfg = replace(
-            config.strategy,
-            symbol=btc_symbol,
-            timeframe=tf,
-            entry_order_type=(entry_order_type or config.strategy.entry_order_type),
+        df_1h = td_client.load_cached_candles("1h")
+        df_4h = td_client.load_cached_candles("4h")
+        df_1d = td_client.load_cached_candles("1day")
+
+        bt = EurUsdBacktester(
+            df_15m=df_15m.tail(limit),
+            df_1h=df_1h if not df_1h.empty else None,
+            df_4h=df_4h if not df_4h.empty else None,
+            df_1d=df_1d if not df_1d.empty else None,
+            initial_equity=config.risk.account_balance_usd,
+            spread_pips=spread_pips,
+            slippage_pips=slippage_pips,
+            cfg=config,
+            only_strategy=strategy,
         )
-        r_cfg = replace(
-            config.risk,
-            max_cost_r=(config.risk.max_cost_r if max_cost_r is None else float(max_cost_r)),
-        )
-        backtester = Backtester(
-            df_15m=df_primary,
-            df_1h=df_1h,
-            initial_equity=10000.0,
-            strategy_cfg=s_cfg,
-            risk_cfg=r_cfg,
-        )
-        results = backtester.run()
-        results["cost_diagnostics"] = compute_cost_diagnostics(
-            results.get("signals") or [],
-            taker_fee_pct=r_cfg.taker_fee_pct,
-            maker_fee_pct=r_cfg.maker_fee_pct,
-            slippage_pct=r_cfg.slippage_pct,
-        )
-        results["entry_order_type"] = s_cfg.entry_order_type
-        results["max_cost_r"] = r_cfg.max_cost_r
-        return results
+        return bt.run()
     except Exception as e:
         log.error("Backtest error: %s", e)
         return {"error": str(e)}
 
 
-# --- Execution Endpoints Disabled in Phase 1 ---
-
-def _raise_execution_disabled():
-    raise HTTPException(
-        status_code=403,
-        detail="Trade execution is disabled in Phase 1 Signal-Only Mode (EXECUTION_ENABLED=false).",
-    )
-
-
-@app.post("/start")
-def start_disabled():
-    _raise_execution_disabled()
-
-
-@app.post("/stop")
-def stop_disabled():
-    _raise_execution_disabled()
-
-
-@app.post("/stop-all")
-def stop_all_disabled():
-    _raise_execution_disabled()
-
-
-@app.post("/test-entry")
-def test_entry_disabled():
-    _raise_execution_disabled()
-
-
 @app.get("/debug/last-decision")
 def get_last_decision():
-    """Return diagnostics from the latest SMC signal scan."""
     return signal_engine.last_diagnostic if signal_engine.last_diagnostic else {"status": "no_cycle_run_yet"}
 
 
 @app.get("/ai-analysis")
 def get_ai_analysis():
-    """Returns the latest Google Gemini market intelligence analysis."""
     from app.ai_analyst import ai_analyst
     if ai_analyst.latest_analysis:
         return {"success": True, "analysis": ai_analyst.latest_analysis}
 
     try:
-        df_15m = client.get_candles(symbol=signal_engine.btc_symbol, resolution="15m", limit=50)
-        price = float(df_15m["close"].iloc[-1]) if not df_15m.empty else 65000.0
-        from app.indicators import rsi, adx, ema
-        rsi_val = float(rsi(df_15m["close"], 14).iloc[-1]) if not df_15m.empty else 50.0
-        adx_val = float(adx(df_15m, 14).iloc[-1]) if not df_15m.empty else 25.0
-        ema9 = float(ema(df_15m["close"], 9).iloc[-1]) if not df_15m.empty else price
-        ema21 = float(ema(df_15m["close"], 21).iloc[-1]) if not df_15m.empty else price
-        from app.regime import detect_regime
-        regime = detect_regime(df_15m).value if not df_15m.empty else "TREND"
+        df_15m = td_client.load_cached_candles("15min")
+        price = float(df_15m["close"].iloc[-1]) if not df_15m.empty else (signal_engine.last_price or 1.08500)
+        rsi_val = float(rsi(df_15m["close"], 14).iloc[-1]) if len(df_15m) >= 15 else 50.0
+        adx_val = float(adx(df_15m, 14).iloc[-1]) if len(df_15m) >= 15 else 25.0
+        ema9 = float(ema(df_15m["close"], 9).iloc[-1]) if len(df_15m) >= 10 else price
+        ema21 = float(ema(df_15m["close"], 21).iloc[-1]) if len(df_15m) >= 22 else price
+        regime = detect_regime(df_15m).value if len(df_15m) >= 30 else "TREND"
 
         analysis = ai_analyst.analyze_market(
-            symbol=signal_engine.btc_symbol,
+            symbol=config.instrument.symbol,
             price=price,
             regime=regime,
             rsi=rsi_val,
@@ -589,21 +665,18 @@ def get_ai_analysis():
 
 @app.post("/ai-analysis/generate")
 def generate_ai_analysis(send_notifications: bool = False):
-    """Generates fresh Google Gemini market analysis."""
     from app.ai_analyst import ai_analyst
     try:
-        df_15m = client.get_candles(symbol=signal_engine.btc_symbol, resolution="15m", limit=50)
-        price = float(df_15m["close"].iloc[-1]) if not df_15m.empty else 65000.0
-        from app.indicators import rsi, adx, ema
-        rsi_val = float(rsi(df_15m["close"], 14).iloc[-1]) if not df_15m.empty else 50.0
-        adx_val = float(adx(df_15m, 14).iloc[-1]) if not df_15m.empty else 25.0
-        ema9 = float(ema(df_15m["close"], 9).iloc[-1]) if not df_15m.empty else price
-        ema21 = float(ema(df_15m["close"], 21).iloc[-1]) if not df_15m.empty else price
-        from app.regime import detect_regime
-        regime = detect_regime(df_15m).value if not df_15m.empty else "TREND"
+        df_15m = td_client.load_cached_candles("15min")
+        price = float(df_15m["close"].iloc[-1]) if not df_15m.empty else (signal_engine.last_price or 1.08500)
+        rsi_val = float(rsi(df_15m["close"], 14).iloc[-1]) if len(df_15m) >= 15 else 50.0
+        adx_val = float(adx(df_15m, 14).iloc[-1]) if len(df_15m) >= 15 else 25.0
+        ema9 = float(ema(df_15m["close"], 9).iloc[-1]) if len(df_15m) >= 10 else price
+        ema21 = float(ema(df_15m["close"], 21).iloc[-1]) if len(df_15m) >= 22 else price
+        regime = detect_regime(df_15m).value if len(df_15m) >= 30 else "TREND"
 
         analysis = ai_analyst.analyze_market(
-            symbol=signal_engine.btc_symbol,
+            symbol=config.instrument.symbol,
             price=price,
             regime=regime,
             rsi=rsi_val,
@@ -612,16 +685,8 @@ def generate_ai_analysis(send_notifications: bool = False):
             ema_slow=ema21,
             trend_1h="BULLISH" if ema9 > ema21 else "BEARISH",
         )
-
-        dispatch_result = None
-        if send_notifications:
-            dispatch_result = ai_analyst.dispatch_notifications(analysis)
-
-        return {
-            "success": True,
-            "analysis": analysis,
-            "dispatch": dispatch_result,
-        }
+        dispatch_result = ai_analyst.dispatch_notifications(analysis) if send_notifications else None
+        return {"success": True, "analysis": analysis, "dispatch": dispatch_result}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -631,10 +696,7 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     _ws_clients.append(websocket)
     try:
-        await websocket.send_json({
-            "type": "init",
-            "status": get_status(),
-        })
+        await websocket.send_json({"type": "init", "status": get_status()})
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:

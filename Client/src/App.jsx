@@ -17,7 +17,7 @@ import RulesFiltersCard from './components/RulesFiltersCard.jsx'
 import StatCard, { MiniSparkline } from './components/ui/StatCard.jsx'
 import Toast from './components/ui/Toast.jsx'
 import { PanelSkeleton } from './components/ui/Skeleton.jsx'
-import { fmtDuration, fmtPct, fmtR, money } from './utils/formatters.js'
+import { fmtDuration, fmtPct, fmtPips, fmtR, fxPrice } from './utils/formatters.js'
 
 const PerformanceCharts = lazy(() => import('./components/PerformanceCharts.jsx'))
 const TradingViewChart = lazy(() => import('./components/TradingViewChart.jsx'))
@@ -53,7 +53,7 @@ export default function App() {
   const [bucketData, setBucketData] = useState(null)
   const [backtest, setBacktest] = useState(null)
   const [loadingInit, setLoadingInit] = useState(true)
-  const [wsState, setWsState] = useState('reconnecting') // live | reconnecting | paused
+  const [wsState, setWsState] = useState('reconnecting')
   const [lastUpdateTs, setLastUpdateTs] = useState(null)
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [err, setErr] = useState(null)
@@ -63,16 +63,10 @@ export default function App() {
   const [loadingBt, setLoadingBt] = useState(false)
   const [loadingBuckets, setLoadingBuckets] = useState(false)
   const [priceHistory, setPriceHistory] = useState([])
-  const [manualBal, setManualBal] = useState(() => {
-    try { return localStorage.getItem('cta_manual_balance_inr') || '' } catch { return '' }
-  })
-  const [editingBal, setEditingBal] = useState(false)
-  const [balDraft, setBalDraft] = useState('')
 
   const inFlightRef = useRef(false)
   const lastPriceUiAtRef = useRef(0)
 
-  // Apply theme attribute to :root cleanly
   useEffect(() => {
     const root = document.documentElement
     if (themePref === 'light' || themePref === 'dark') {
@@ -86,7 +80,6 @@ export default function App() {
   const effectiveTheme = getEffectiveTheme(themePref)
   const toggleTheme = () => setThemePref(effectiveTheme === 'dark' ? 'light' : 'dark')
 
-  // Throttle high-frequency price updates to <= 2 UI updates/sec (500ms)
   const recordPrice = useCallback((rawPrice) => {
     const num = Number(rawPrice)
     if (!Number.isFinite(num) || num <= 0) return
@@ -151,7 +144,6 @@ export default function App() {
     [bucketData, loadingBuckets, refreshBuckets]
   )
 
-  // Initial fetch, debounced 15s polling + Page Visibility pause
   useEffect(() => {
     let timer = null
     let tickTimer = null
@@ -161,7 +153,7 @@ export default function App() {
       if (tickTimer) clearInterval(tickTimer)
       timer = setInterval(() => {
         if (!document.hidden) void fetchAll()
-      }, 15000)
+      }, 30000)
       tickTimer = setInterval(() => {
         if (!document.hidden) setNowSec(Math.floor(Date.now() / 1000))
       }, 5000)
@@ -191,7 +183,6 @@ export default function App() {
     }
   }, [fetchAll])
 
-  // WebSocket with exponential backoff + Page Visibility pause + 2Hz price throttling
   useEffect(() => {
     let ws = null
     let retryTimer = null
@@ -314,41 +305,38 @@ export default function App() {
     void fetchAll(nextLim)
   }
 
-  const btcPrice = Number(status?.price || 0)
+  const fxSpot = Number(status?.price || 0)
   const activeSignal = status?.active_signal || null
   const latestSignal = activeSignal || status?.latest_signal || signals[0] || null
   const stats = status?.stats || {}
   const diag = status?.diagnostic || {}
-  const smcDiag = diag?.smc || status?.smc || null
+  const budget = status?.credit_budget || {}
 
   const cooldownRem = status?.cooldown_until_ts
     ? Math.max(0, Math.round(Number(status.cooldown_until_ts) - nowSec))
     : 0
 
   const ageSec = lastUpdateTs !== null ? Math.max(0, nowSec - lastUpdateTs) : null
-  const connLabel = ageSec !== null && ageSec > 120
+  const connLabel = ageSec !== null && ageSec > 180
     ? `Stale (${fmtDuration(ageSec)})`
     : wsState === 'live'
     ? `Live${ageSec !== null ? ` · ${ageSec}s` : ''}`
     : wsState === 'paused'
     ? 'Paused'
     : 'Reconnecting'
-  const connTone = ageSec !== null && ageSec > 120 ? 'warn' : wsState === 'live' ? 'long' : 'info'
+  const connTone = ageSec !== null && ageSec > 180 ? 'warn' : wsState === 'live' ? 'long' : 'info'
 
   const resolvedCount = Number(stats.resolved_trades ?? (Number(stats.wins ?? 0) + Number(stats.losses ?? 0)))
   const lowSampleWinRate = resolvedCount < 30
 
-  const displayAmount = manualBal
-    ? Number(manualBal)
-    : Number(status?.account_balance?.amount ?? 1000)
-  const displayCcy = status?.account_balance?.currency === 'USD' ? '$' : '₹'
-  const riskPct = Number(cfg?.smc?.risk_per_trade_pct ?? 0.5)
-  const riskPerTradeAmt = (displayAmount * riskPct) / 100
-
   const sparkValues = useMemo(() => {
     if (priceHistory.length >= 2) return priceHistory
-    return btcPrice > 0 ? [btcPrice, btcPrice] : []
-  }, [priceHistory, btcPrice])
+    return fxSpot > 0 ? [fxSpot, fxSpot] : []
+  }, [priceHistory, fxSpot])
+
+  const creditsUsed = Number(status?.credits_used_today ?? budget.credits_today ?? 0)
+  const creditsSafe = Number(status?.credits_safe_cap ?? budget.daily_soft_cap ?? 640)
+  const creditsLimit = Number(status?.credits_daily_limit ?? budget.daily_limit ?? 800)
 
   return (
     <div className="min-h-[100dvh] bg-[var(--bg)] text-[var(--text)] pb-28 md:pb-8">
@@ -357,8 +345,8 @@ export default function App() {
         activeTab={activeTab}
         onTab={handleTabChange}
         counts={{ signals: signals.length }}
-        priceText={btcPrice > 0 ? money(btcPrice) : '—'}
-        signalText={activeSignal ? activeSignal.status : 'Scanning'}
+        priceText={fxSpot > 0 ? fxPrice(fxSpot) : '—'}
+        signalText={activeSignal ? String(activeSignal.status).toUpperCase() : status?.market_open === false ? 'Weekend Closed' : 'Scanning'}
         connTone={connTone}
         connLabel={connLabel}
         onScan={scanNow}
@@ -379,7 +367,6 @@ export default function App() {
           </div>
         )}
 
-        {/* OVERVIEW TAB */}
         {activeTab === 'overview' && (
           <div className="space-y-4 sm:space-y-6">
             <HeroStatusCard
@@ -387,27 +374,26 @@ export default function App() {
               activeSignal={activeSignal}
               latestSignal={latestSignal}
               cooldownRem={cooldownRem}
-              smcDiag={smcDiag}
+              diag={diag}
               cfg={cfg}
-              livePrice={btcPrice}
+              livePrice={fxSpot}
               nowSec={nowSec}
               bucketEstimate={status?.bucket_estimate}
             />
 
-            {/* 4-Item KPI Strip (constant geometry to minimize CLS) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <StatCard
-                label="Mark Price"
-                value={btcPrice > 0 ? money(btcPrice) : '—'}
+                label="EUR/USD Spot"
+                value={fxSpot > 0 ? fxPrice(fxSpot) : '—'}
                 sparkline={<MiniSparkline values={sparkValues} />}
-                sub={`${status?.symbol || 'BTCUSD'} · Bias ${smcDiag?.htf_bias ?? 'SCANNING'} · ${diag?.regime || 'REGIME'}`}
+                sub={`Bias ${diag?.htf_bias ?? 'SCANNING'} · ${diag?.regime || 'REGIME'} · ${diag?.session || 'SESSION'}`}
               />
 
               <StatCard
-                label="Net R"
-                value={status ? fmtR(stats.net_r ?? 0) : '—'}
-                toneClass={(stats.net_r ?? 0) >= 0 ? 'text-[var(--long-text)]' : 'text-[var(--short-text)]'}
-                sub={`Avg ${fmtR(stats.average_rr ?? 0)} · Max DD ${Number(stats.max_drawdown_r ?? 0).toFixed(2)}R`}
+                label="Total Pips & Net R"
+                value={status ? fmtPips(stats.total_pips ?? 0, true) : '—'}
+                toneClass={(stats.total_pips ?? 0) >= 0 ? 'text-[var(--long-text)]' : 'text-[var(--short-text)]'}
+                sub={`Net ${fmtR(stats.net_r ?? 0)} · Avg ${fmtR(stats.average_rr ?? 0)} · Max DD ${Number(stats.max_drawdown_r ?? 0).toFixed(2)}R`}
               />
 
               <StatCard
@@ -415,63 +401,25 @@ export default function App() {
                 value={
                   !status ? '—' : lowSampleWinRate ? (
                     <span className="font-sans text-[1rem] font-normal text-[var(--text-muted)]">
-                      n={resolvedCount} (too few)
+                      n={resolvedCount} ({fmtPct(stats.win_rate_pct ?? 0)})
                     </span>
                   ) : (
                     fmtPct(stats.win_rate_pct ?? 0)
                   )
                 }
-                badge={status && lowSampleWinRate ? <Badge tone="warn">insufficient data</Badge> : null}
-                sub={`${stats.wins ?? 0}W / ${stats.losses ?? 0}L · ${stats.total_signals ?? 0} signals (${stats.expired_or_invalidated ?? 0} skipped)`}
+                badge={status && lowSampleWinRate ? <Badge tone="warn">low sample</Badge> : null}
+                sub={`${stats.wins ?? 0}W / ${stats.losses ?? 0}L · ${stats.total_signals ?? 0} signals (${stats.expired_or_invalidated ?? 0} exp/inv)`}
               />
 
               <StatCard
-                label="Risk per Trade"
-                action={
-                  status?.account_balance?.source !== 'delta_live' && !editingBal ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const envAmt = status?.account_balance?.amount ?? ''
-                        setBalDraft(manualBal || String(envAmt))
-                        setEditingBal(true)
-                      }}
-                      className="text-[0.75rem] font-medium text-[var(--primary)] underline cursor-pointer"
-                    >
-                      Edit
-                    </button>
-                  ) : null
-                }
-                value={
-                  editingBal ? (
-                    <form
-                      className="flex items-center gap-1.5"
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        try { localStorage.setItem('cta_manual_balance_inr', balDraft.trim()) } catch { /* noop */ }
-                        setManualBal(balDraft.trim())
-                        setEditingBal(false)
-                      }}
-                    >
-                      <input
-                        aria-label="Reference capital amount"
-                        value={balDraft}
-                        onChange={(e) => setBalDraft(e.target.value)}
-                        className="w-full min-h-[36px] rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-2 text-[0.875rem]"
-                      />
-                      <button type="submit" className="min-h-[36px] rounded-[6px] bg-[var(--primary)] text-[var(--primary-fg)] px-2.5 text-[0.75rem] cursor-pointer">
-                        Save
-                      </button>
-                    </form>
-                  ) : (
-                    `${displayCcy}${riskPerTradeAmt.toFixed(2)}`
-                  )
-                }
-                sub={`${riskPct}% of ${displayCcy}${displayAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} ref`}
+                label="Twelve Data Budget"
+                value={`${creditsUsed} / ${creditsSafe}`}
+                badge={creditsUsed >= creditsSafe ? <Badge tone="warn">80% cap</Badge> : <Badge tone="long">OK</Badge>}
+                sub={`Daily limit ${creditsLimit} · /price calls ${budget.price_calls_today ?? 0}/${budget.daily_price_cap ?? 300}`}
               />
             </div>
 
-            <RulesFiltersCard cfg={cfg} diag={diag} smcDiag={smcDiag} />
+            <RulesFiltersCard cfg={cfg} diag={diag} status={status} />
 
             <Suspense fallback={<PanelSkeleton />}>
               <PerformanceCharts signals={signals} />
@@ -479,7 +427,7 @@ export default function App() {
 
             <Suspense fallback={<PanelSkeleton height="min-h-[360px]" />}>
               <TradingViewChart
-                defaultSymbol="BINANCE:BTCUSDT"
+                defaultSymbol="FX:EURUSD"
                 activeSignal={activeSignal}
                 themeMode={effectiveTheme}
               />
@@ -487,7 +435,6 @@ export default function App() {
           </div>
         )}
 
-        {/* SIGNALS TAB */}
         {activeTab === 'signals' && (
           <Suspense fallback={<PanelSkeleton />}>
             <SignalLedger
@@ -499,7 +446,6 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* STATS TAB */}
         {activeTab === 'stats' && (
           <Suspense fallback={<PanelSkeleton />}>
             <BucketStatsPanel
@@ -510,7 +456,6 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* BACKTEST & AI TAB */}
         {activeTab === 'research' && (
           <Suspense fallback={<PanelSkeleton />}>
             <div className="space-y-6">

@@ -23,7 +23,7 @@ from app.config import StatsConfig, config
 
 log = logging.getLogger("stats.bucket_stats")
 
-RESOLVED_OUTCOMES = ("TP1_HIT", "TP2_HIT", "SL_HIT")
+RESOLVED_OUTCOMES = ("TP1", "TP2", "SL", "TP1_HIT", "TP2_HIT", "SL_HIT")
 EXPIRED_OUTCOMES = ("EXPIRED", "INVALIDATED")
 
 

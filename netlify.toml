@@ -4,8 +4,8 @@
   publish = "dist"
 
 [build.environment]
-  NODE_VERSION = "20"
-  VITE_API_BASE = "https://complete-trade-auto.onrender.com"
+  NODE_VERSION = "22"
+  VITE_API_BASE = "https://complete-trade-auto-eurusd-backend.onrender.com"
 
 [[redirects]]
   from = "/*"

@@ -1,4 +1,4 @@
-name: Keep Render Server Awake
+name: Keep EURUSD Render Server Awake
 
 on:
   schedule:
@@ -7,24 +7,22 @@ on:
   push:
     branches:
       - main
-  workflow_dispatch: # Allows manual trigger from GitHub Actions tab
+  workflow_dispatch:
 
 jobs:
   ping-render:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Backend Status Endpoint
+      - name: Ping EUR/USD Render Health & Status
+        env:
+          BACKEND_URL: ${{ vars.RENDER_BACKEND_URL || 'https://complete-trade-auto-eurusd-backend.onrender.com' }}
         run: |
-          echo "Pinging Complete Trade Auto Render Backend..."
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --max-time 60 "https://complete-trade-auto.onrender.com/status")
-          echo "Render responded with HTTP Status: $HTTP_STATUS"
+          echo "Pinging ${BACKEND_URL}/health ..."
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --max-time 60 "${BACKEND_URL}/health")
+          echo "Health responded with HTTP Status: $HTTP_STATUS"
           if [ "$HTTP_STATUS" -eq 200 ]; then
-            echo "✅ Server is awake and healthy!"
+            echo "Server is awake and healthy!"
           else
-            echo "⚠️ Server responded with status $HTTP_STATUS (or is spinning up)."
+            echo "Server responded with status $HTTP_STATUS (or is spinning up)."
           fi
-
-      - name: Ping Backend Config Endpoint
-        run: |
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 2 --max-time 30 "https://complete-trade-auto.onrender.com/config")
-          echo "Config endpoint responded with: $HTTP_STATUS"
+          curl -s -o /dev/null -w "Status HTTP: %{http_code}\n" --retry 2 --max-time 30 "${BACKEND_URL}/status"

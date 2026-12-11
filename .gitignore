@@ -31,3 +31,11 @@ yarn-debug.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Runtime EUR/USD local state, cache & logs
+Server/data/eurusd_signals.json
+Server/data/eurusd_state.json
+Server/data/eurusd_telegram_subscribers.json
+Server/data/eurusd_bucket_stats.json
+Server/data/eurusd_backtest_results.json
+Server/data/candles/eurusd/
